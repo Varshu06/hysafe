@@ -1,9 +1,9 @@
 import { Feather, Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useRouter } from "expo-router";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert,
   Image,
+  Modal,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import { AddOns } from "../../../src/components/customer/AddOns";
 import { AddressPickerModal } from "../../../src/components/customer/AddressPickerModal";
+import AddressMap from "../../../src/components/customer/AddressMap";
 import { BillDetailsModal } from "../../../src/components/customer/BillDetailsModal";
 import { DeliveryTimeModal } from "../../../src/components/customer/DeliveryTimeModal";
 import { DeliveryInstructionsSheet } from "../../../src/components/customer/DeliveryInstructionsSheet";
@@ -55,6 +56,13 @@ export default function CheckoutScreen() {
   } = useCart();
   const { refreshOrders } = useOrder();
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
+  const [showOrderConfirmation, setShowOrderConfirmation] = useState(false);
+  const [showServiceAreaWarning, setShowServiceAreaWarning] = useState(false);
+  const [showPriceChangeWarning, setShowPriceChangeWarning] = useState(false);
+  const [checkoutNotice, setCheckoutNotice] = useState<{ title: string; message: string } | null>(null);
+  const [orderError, setOrderError] = useState("");
+  const [pendingOrderData, setPendingOrderData] = useState<Partial<Order> | null>(null);
+  const orderSubmissionLock = useRef(false);
   const [showInstructions, setShowInstructions] = useState(false);
   const [showDeliveryTime, setShowDeliveryTime] = useState(false);
   const [scheduledDate, setScheduledDate] = useState<Date>(new Date());
@@ -89,11 +97,11 @@ export default function CheckoutScreen() {
   const loadAddresses = useCallback(async () => {
     const addresses = await addressStorage.getAllAddresses(user);
     setSavedAddresses(addresses);
-    // Set default selected address
-    if (addresses.length > 0 && !selectedAddressId) {
-      setSelectedAddressId(addresses[0].id);
-    }
-  }, [user, selectedAddressId]);
+    const storedId = await addressStorage.getSelectedAddressId();
+    const validId = storedId && addresses.some((address) => address.id === storedId) ? storedId : null;
+    if (storedId && !validId) await addressStorage.setSelectedAddressId('');
+    setSelectedAddressId(validId);
+  }, [user]);
 
   useEffect(() => {
     loadAddresses();
@@ -135,8 +143,16 @@ export default function CheckoutScreen() {
   };
   const selectedAddress =
     savedAddresses.find((a) => a.id === selectedAddressId) ||
-    savedAddresses[0] ||
     null;
+  const selectedAddressCoordinates = selectedAddress?.location &&
+    Number.isFinite(selectedAddress.location.lat) &&
+    Number.isFinite(selectedAddress.location.lng)
+      ? { latitude: selectedAddress.location.lat, longitude: selectedAddress.location.lng }
+      : null;
+
+  const showCheckoutNotice = (title: string, message: string) => {
+    setCheckoutNotice({ title, message });
+  };
 
   // Calculate distance from factory and validate 5km radius
   React.useEffect(() => {
@@ -152,9 +168,14 @@ export default function CheckoutScreen() {
     }
   }, [selectedAddress]);
 
-  const handlePlaceOrder = async () => {
+  const prepareOrderConfirmation = async () => {
     if (!selectedAddress) {
-      Alert.alert(t("Error"), t("pleaseSelectDeliveryAddress"));
+      showCheckoutNotice(t("Error"), t("pleaseSelectDeliveryAddress"));
+      return;
+    }
+
+    if (items.length === 0) {
+      showCheckoutNotice(t("Error"), t("emptyCart"));
       return;
     }
 
@@ -172,7 +193,7 @@ export default function CheckoutScreen() {
       try {
         latestProducts = await getProductsByIds(cartProductIds);
       } catch (error: any) {
-        Alert.alert(
+        showCheckoutNotice(
           t("unableToVerifyCart"),
           t("verifyCartConnectionError"),
         );
@@ -183,7 +204,7 @@ export default function CheckoutScreen() {
       for (const item of items) {
         const latestProduct = latestProducts.get(item.id);
         if (!latestProduct) {
-          Alert.alert(
+          showCheckoutNotice(
             t("productUnavailable"),
             t("productNoLongerAvailable", { product: item.name }),
           );
@@ -191,7 +212,7 @@ export default function CheckoutScreen() {
         }
 
         if (latestProduct.comingSoon || latestProduct.availabilityState === "coming_soon") {
-          Alert.alert(
+          showCheckoutNotice(
             t("comingSoon"),
             t("productComingSoonMessage", { product: latestProduct.name }),
           );
@@ -199,7 +220,7 @@ export default function CheckoutScreen() {
         }
 
         if (latestProduct.available === false) {
-          Alert.alert(
+          showCheckoutNotice(
             t("productUnavailable"),
             t("productUnavailableMessage", { product: latestProduct.name }),
           );
@@ -207,7 +228,7 @@ export default function CheckoutScreen() {
         }
 
         if (Number(latestProduct.quantity) === 0) {
-          Alert.alert(
+          showCheckoutNotice(
             t("outOfStock"),
             t("outOfStockMessage", { product: latestProduct.name }),
           );
@@ -215,7 +236,7 @@ export default function CheckoutScreen() {
         }
 
         if (Number(latestProduct.quantity) < item.quantity) {
-          Alert.alert(
+          showCheckoutNotice(
             t("insufficientQuantity"),
             t("insufficientQuantityMessage", {
               available: latestProduct.quantity,
@@ -257,31 +278,6 @@ export default function CheckoutScreen() {
         }>,
       );
 
-      if (changedProducts.length > 0) {
-        const confirmPriceChange = await new Promise<boolean>((resolve) => {
-          Alert.alert(
-            t("cartUpdated"),
-            t("cartPriceChangedWarning"),
-            [
-              {
-                text: t("cancel"),
-                style: "cancel",
-                onPress: () => resolve(false),
-              },
-              {
-                text: t("continue"),
-                onPress: () => resolve(true),
-              },
-            ],
-            { cancelable: false },
-          );
-        });
-
-        if (!confirmPriceChange) {
-          return;
-        }
-      }
-
       // Prepare order data with latest backend prices and charges
       const orderData: Partial<Order> = {
         quantity: totalQuantity,
@@ -313,30 +309,39 @@ export default function CheckoutScreen() {
         isRecurring: false,
       };
 
-      const response = await createOrder(orderData);
-
-      if (response.success) {
-        Alert.alert(
-          t("orderPlacedTitle"),
-          t("orderPlacedSuccess"),
-          [
-            {
-              text: t("ok"),
-              onPress: () => {
-                clearCart();
-                refreshOrders(); // Refresh orders list
-                router.push("/(customer)");
-              },
-            },
-          ],
-        );
-      }
+      setPendingOrderData(orderData);
+      setOrderError("");
+      if (changedProducts.length > 0) setShowPriceChangeWarning(true);
+      else setShowOrderConfirmation(true);
     } catch (error: any) {
-      Alert.alert(
+      showCheckoutNotice(
         t("Error"),
         error.message || t("failedToPlaceOrder"),
       );
     } finally {
+      setIsPlacingOrder(false);
+    }
+  };
+
+  const confirmOrder = async () => {
+    if (!pendingOrderData || orderSubmissionLock.current) return;
+    orderSubmissionLock.current = true;
+    setIsPlacingOrder(true);
+    setOrderError("");
+    try {
+      const response = await createOrder(pendingOrderData);
+      if (!response.success || !response.order) {
+        throw new Error((response as any).message || t("failedToPlaceOrder"));
+      }
+      setShowOrderConfirmation(false);
+      setPendingOrderData(null);
+      clearCart();
+      try { await refreshOrders(); } catch { /* Home refreshes the real order list on focus. */ }
+      router.replace("/(customer)");
+    } catch (error: any) {
+      setOrderError(error.message || t("failedToPlaceOrder"));
+    } finally {
+      orderSubmissionLock.current = false;
       setIsPlacingOrder(false);
     }
   };
@@ -511,6 +516,22 @@ export default function CheckoutScreen() {
               </View>
               <Feather name="chevron-right" size={20} color="#94A3B8" />
             </TouchableOpacity>
+            <View style={styles.addressMapCard}>
+              <Text style={styles.addressMapTitle}>Delivery location</Text>
+              {selectedAddressCoordinates ? (
+                <View style={styles.addressMapFrame}>
+                  <AddressMap
+                    latitude={selectedAddressCoordinates.latitude}
+                    longitude={selectedAddressCoordinates.longitude}
+                    interactive={false}
+                    height={190}
+                    onLocationChange={() => {}}
+                  />
+                </View>
+              ) : (
+                <Text style={styles.addressMapUnavailable}>No saved map location for this address.</Text>
+              )}
+            </View>
 
             {/* Contact Person */}
             <TouchableOpacity
@@ -581,25 +602,11 @@ export default function CheckoutScreen() {
             onPress={async () => {
               // Warn but allow orders outside service area
               if (!isWithinServiceArea && distanceFromFactory !== null) {
-                Alert.alert(
-                  t("addressOutsideServiceArea"),
-                  t("outsideServiceAreaWarning", {
-                    dist: distanceFromFactory.toFixed(1),
-                    limit: SERVICE_RADIUS_KM,
-                  }),
-                  [
-                    { text: t("cancel"), style: "cancel" },
-                    {
-                      text: t("proceed"),
-                      onPress: () => handlePlaceOrder(),
-                      style: "default",
-                    },
-                  ],
-                );
+                setShowServiceAreaWarning(true);
                 return;
               }
 
-              handlePlaceOrder();
+              void prepareOrderConfirmation();
             }}
             disabled={isPlacingOrder}
           >
@@ -676,11 +683,107 @@ export default function CheckoutScreen() {
           setIsEventOrder(isEvent || false);
         }}
       />
+
+      <Modal
+        visible={showOrderConfirmation}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!isPlacingOrder) {
+            setShowOrderConfirmation(false);
+            setPendingOrderData(null);
+          }
+        }}
+      >
+        <View style={styles.confirmationOverlay}>
+          <View style={styles.confirmationCard}>
+            <Text style={styles.confirmationTitle}>{t("confirmOrder", { defaultValue: "Confirm order" })}</Text>
+            <View style={styles.confirmationItems}>
+              {pendingOrderData?.items?.map((item: any, index: number) => (
+                <Text key={`${item.productId || item.productName}-${index}`} style={styles.confirmationItem}>
+                  {item.productName} × {item.quantity}
+                </Text>
+              ))}
+            </View>
+            <Text style={styles.confirmationLabel}>{t("deliveryAddress", { defaultValue: "Delivery address" })}</Text>
+            <Text style={styles.confirmationAddress}>{selectedAddress?.fullAddress || selectedAddress?.address}</Text>
+            <Text style={styles.confirmationTotal}>{t("totalBill")} ₹{pendingOrderData?.items?.reduce((sum: number, item: any) => sum + Number(item.price || 0) * Number(item.quantity || 0), 0)! + Number(pendingOrderData?.deliveryCharge || 0)}</Text>
+            {orderError ? <Text accessibilityRole="alert" style={styles.confirmationError}>{orderError}</Text> : null}
+            <View style={styles.confirmationActions}>
+              <TouchableOpacity
+                style={styles.confirmationCancel}
+                disabled={isPlacingOrder}
+                onPress={() => {
+                  setShowOrderConfirmation(false);
+                  setPendingOrderData(null);
+                }}
+              ><Text style={styles.confirmationCancelText}>{t("cancel")}</Text></TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.confirmationSubmit, isPlacingOrder && styles.payButtonDisabled]}
+                disabled={isPlacingOrder}
+                onPress={() => void confirmOrder()}
+              ><Text style={styles.confirmationSubmitText}>{isPlacingOrder ? t("placingOrder") : t("confirmOrder", { defaultValue: "Confirm Order" })}</Text></TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={showServiceAreaWarning} transparent animationType="fade" onRequestClose={() => setShowServiceAreaWarning(false)}>
+        <View style={styles.confirmationOverlay}>
+          <View style={styles.confirmationCard}>
+            <Text style={styles.confirmationTitle}>{t("addressOutsideServiceArea")}</Text>
+            <Text style={styles.confirmationAddress}>{t("outsideServiceAreaWarning", { dist: distanceFromFactory?.toFixed(1), limit: SERVICE_RADIUS_KM })}</Text>
+            <View style={styles.confirmationActions}>
+              <TouchableOpacity style={styles.confirmationCancel} onPress={() => setShowServiceAreaWarning(false)}><Text style={styles.confirmationCancelText}>{t("cancel")}</Text></TouchableOpacity>
+              <TouchableOpacity style={styles.confirmationSubmit} onPress={() => { setShowServiceAreaWarning(false); void prepareOrderConfirmation(); }}><Text style={styles.confirmationSubmitText}>{t("proceed")}</Text></TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={showPriceChangeWarning} transparent animationType="fade" onRequestClose={() => { setShowPriceChangeWarning(false); setPendingOrderData(null); }}>
+        <View style={styles.confirmationOverlay}>
+          <View style={styles.confirmationCard}>
+            <Text style={styles.confirmationTitle}>{t("cartUpdated")}</Text>
+            <Text style={styles.confirmationAddress}>{t("cartPriceChangedWarning")}</Text>
+            <View style={styles.confirmationActions}>
+              <TouchableOpacity style={styles.confirmationCancel} onPress={() => { setShowPriceChangeWarning(false); setPendingOrderData(null); }}><Text style={styles.confirmationCancelText}>{t("cancel")}</Text></TouchableOpacity>
+              <TouchableOpacity style={styles.confirmationSubmit} onPress={() => { setShowPriceChangeWarning(false); setShowOrderConfirmation(true); }}><Text style={styles.confirmationSubmitText}>{t("continue")}</Text></TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={checkoutNotice !== null} transparent animationType="fade" onRequestClose={() => setCheckoutNotice(null)}>
+        <View style={styles.confirmationOverlay}>
+          <View style={styles.confirmationCard}>
+            <Text style={styles.confirmationTitle}>{checkoutNotice?.title}</Text>
+            <Text style={styles.confirmationAddress}>{checkoutNotice?.message}</Text>
+            <View style={styles.confirmationActions}>
+              <TouchableOpacity style={styles.confirmationSubmit} onPress={() => setCheckoutNotice(null)}><Text style={styles.confirmationSubmitText}>{t("ok")}</Text></TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  confirmationOverlay: { flex: 1, backgroundColor: "rgba(15, 23, 42, 0.55)", justifyContent: "center", alignItems: "center", padding: 20 },
+  confirmationCard: { width: "100%", maxWidth: 440, borderRadius: 14, backgroundColor: "#FFFFFF", padding: 22 },
+  confirmationTitle: { color: "#102841", fontSize: 20, fontWeight: "700", marginBottom: 18 },
+  confirmationItems: { marginBottom: 16, gap: 5 },
+  confirmationItem: { color: "#334155", fontSize: 14 },
+  confirmationLabel: { color: "#64748B", fontSize: 13, marginBottom: 5 },
+  confirmationAddress: { color: "#102841", fontSize: 15, marginBottom: 18 },
+  confirmationTotal: { color: "#102841", fontSize: 18, fontWeight: "700", marginBottom: 22 },
+  confirmationActions: { flexDirection: "row", justifyContent: "flex-end", gap: 12 },
+  confirmationCancel: { paddingHorizontal: 16, paddingVertical: 12 },
+  confirmationCancelText: { color: "#334155", fontWeight: "600" },
+  confirmationSubmit: { paddingHorizontal: 18, paddingVertical: 12, borderRadius: 8, backgroundColor: "#102841" },
+  confirmationSubmitText: { color: "#FFFFFF", fontWeight: "700" },
+  confirmationError: { color: "#B91C1C", fontSize: 13, marginBottom: 14 },
   container: {
     flex: 1,
     backgroundColor: COLORS.accent,
@@ -811,6 +914,30 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderStyle: "dashed",
     borderBottomColor: "#C6DCEB",
+  },
+  addressMapCard: {
+    marginTop: -8,
+    marginBottom: 18,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#D5EAF7",
+    backgroundColor: "#FFFFFF",
+  },
+  addressMapTitle: {
+    marginBottom: 8,
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#102841",
+  },
+  addressMapFrame: {
+    overflow: "hidden",
+    borderRadius: 8,
+  },
+  addressMapUnavailable: {
+    paddingVertical: 14,
+    fontSize: 12,
+    color: COLORS.textLight,
   },
   detailRowLast: {
     flexDirection: "row",

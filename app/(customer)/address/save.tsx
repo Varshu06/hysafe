@@ -1,9 +1,11 @@
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { addressStorage } from '../../../src/utils/addressStorage';
+import AddressMap from '../../../src/components/customer/AddressMap';
 
 interface LocationData {
   latitude: number;
@@ -20,49 +22,117 @@ export default function SaveAddressScreen() {
   const { t } = useTranslation();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const params = useLocalSearchParams();
+  const routeValue = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] : value;
+  const latitudeParam = routeValue(params.latitude);
+  const longitudeParam = routeValue(params.longitude);
+  const streetParam = routeValue(params.street) || '';
+  const cityParam = routeValue(params.city) || '';
+  const regionParam = routeValue(params.region) || '';
+  const postalCodeParam = routeValue(params.postalCode) || '';
+  const nameParam = routeValue(params.name) || '';
+  const fullAddressParam = routeValue(params.fullAddress) || '';
+  const typeParam = routeValue(params.type);
+  const editParam = routeValue(params.edit);
   
   const [locationData, setLocationData] = useState<LocationData | null>(null);
   const [houseNumber, setHouseNumber] = useState('');
   const [apartmentRoad, setApartmentRoad] = useState('');
   const [saveAs, setSaveAs] = useState('Home');
   const [receiverPhone, setReceiverPhone] = useState('');
+  const [saveAsName, setSaveAsName] = useState('');
+  const [error, setError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const previousPrefillAddress = useRef<string | null>(null);
+  const mapPreviewHeight = Math.min(220, Math.max(140, windowHeight * 0.25));
+  const hasValidCoordinates = Boolean(locationData) && Number.isFinite(locationData?.latitude) && Number.isFinite(locationData?.longitude) && Math.abs(locationData!.latitude) <= 90 && Math.abs(locationData!.longitude) <= 180;
 
   useEffect(() => {
-    if (params.latitude && params.longitude) {
-      setLocationData({
-        latitude: parseFloat(params.latitude as string),
-        longitude: parseFloat(params.longitude as string),
-        street: params.street as string || '',
-        city: params.city as string || '',
-        region: params.region as string || '',
-        postalCode: params.postalCode as string || '',
-        name: params.name as string || '',
-        fullAddress: params.fullAddress as string || '',
-      });
+    const latitude = Number(latitudeParam);
+    const longitude = Number(longitudeParam);
+    if (!latitudeParam || !longitudeParam || !Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+      setLocationData((current) => current === null ? current : null);
+      if (editParam === 'true') {
+        setApartmentRoad((current) => current === previousPrefillAddress.current ? '' : current);
+        previousPrefillAddress.current = null;
+      }
+      return;
     }
-  }, [params]);
+
+    const nextLocation: LocationData = {
+      latitude,
+      longitude,
+      street: streetParam,
+      city: cityParam,
+      region: regionParam,
+      postalCode: postalCodeParam,
+      name: nameParam,
+      fullAddress: fullAddressParam,
+    };
+    setLocationData((current) => {
+      if (current && Object.keys(nextLocation).every((key) => current[key as keyof LocationData] === nextLocation[key as keyof LocationData])) return current;
+      return nextLocation;
+    });
+
+    if (typeof typeParam === 'string') {
+        const knownTypes = ['Home', 'Work', 'Friends and Family', 'Others'];
+        if (knownTypes.includes(typeParam)) setSaveAs(typeParam);
+        else { setSaveAs('Others'); setSaveAsName(typeParam); }
+    }
+    if (editParam === 'true') {
+      setApartmentRoad((current) => current === previousPrefillAddress.current || previousPrefillAddress.current === null ? fullAddressParam : current);
+      previousPrefillAddress.current = fullAddressParam;
+    }
+  }, [latitudeParam, longitudeParam, streetParam, cityParam, regionParam, postalCodeParam, nameParam, fullAddressParam, typeParam, editParam]);
 
   const getShortAddress = () => {
-    if (!locationData) return 'Select Location';
-    return locationData.name || locationData.street || 'Selected Location';
+    if (!locationData) return 'Location unavailable';
+    return locationData.name || locationData.street || 'Selected location';
   };
 
   const getFullAddress = () => {
-    if (!locationData) return 'Location not available';
-    return locationData.fullAddress || 'Location detected';
+    if (!locationData) return 'Go back and choose a location.';
+    return locationData.fullAddress || `${locationData.latitude.toFixed(5)}, ${locationData.longitude.toFixed(5)}`;
   };
 
-  const handleSave = () => {
-    if (!locationData) {
-      Alert.alert(t('error'), t('locationDataMissing'));
+  const handleSave = async () => {
+    if (!locationData || !Number.isFinite(locationData.latitude) || !Number.isFinite(locationData.longitude) || Math.abs(locationData.latitude) > 90 || Math.abs(locationData.longitude) > 180) {
+      const message = 'The selected location is missing or invalid. Go back and choose a location again.';
+      setError(message);
+      if (Platform.OS !== 'web') Alert.alert(t('error'), message);
       return;
     }
-    
-    // Here you would save the address with houseNumber, apartmentRoad, and saveAs
-    Alert.alert(t('Success'), t('addressSavedSuccess'), [
-      { text: t('ok'), onPress: () => router.push('/(customer)/address/search') }
-    ]);
+    const placeSummary = editParam === 'true' ? '' : locationData.fullAddress.trim();
+    const fullAddress = [houseNumber.trim(), apartmentRoad.trim(), placeSummary].filter(Boolean).filter((value, index, values) => values.indexOf(value) === index).join(', ');
+    if (!fullAddress) {
+      const message = 'Enter a house or area address, or choose a searched place with an address summary.';
+      setError(message);
+      if (Platform.OS !== 'web') Alert.alert(t('addressRequired'), message);
+      return;
+    }
+    setIsSaving(true);
+    setError('');
+    try {
+      const addressIdParam = routeValue(params.addressId);
+      const addressId = editParam === 'true' && addressIdParam ? addressIdParam : `addr-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+      await addressStorage.addAddress({
+        id: addressId,
+        type: saveAs === 'Others' ? (saveAsName.trim() || 'Others') : saveAs,
+        address: fullAddress.length > 30 ? `${fullAddress.slice(0, 30)}...` : fullAddress,
+        fullAddress,
+        location: { lat: locationData.latitude, lng: locationData.longitude },
+      });
+      if (editParam !== 'true') await addressStorage.setSelectedAddressId(addressId);
+      router.replace('/(customer)');
+    } catch (saveError) {
+      console.error('Error saving address:', saveError);
+      const message = 'Could not save this address. Please check your connection and try again.';
+      setError(message);
+      if (Platform.OS !== 'web') Alert.alert(t('error'), message);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const getTagIcon = (tag: string) => {
@@ -94,6 +164,24 @@ export default function SaveAddressScreen() {
         contentContainerStyle={[styles.contentContainer, { paddingBottom: insets.bottom + 20 }]}
         showsVerticalScrollIndicator={false}
       >
+        {Platform.OS === 'web' && (hasValidCoordinates ? (
+          <View style={[styles.mapPreview, { height: mapPreviewHeight }]}>
+            <AddressMap
+              latitude={locationData!.latitude}
+              longitude={locationData!.longitude}
+              onLocationChange={() => {}}
+              interactive={false}
+              showZoomControls={false}
+              markerVisible
+              height={mapPreviewHeight}
+            />
+          </View>
+        ) : (
+          <View style={[styles.mapPreviewFallback, { height: mapPreviewHeight }]}>
+            <Ionicons name="location-outline" size={24} color="#94A3B8" />
+            <Text style={styles.mapPreviewFallbackText}>Map preview unavailable. Go back and confirm a location.</Text>
+          </View>
+        ))}
         {/* Location Info */}
         <View style={styles.locationInfo}>
           <View style={styles.locationIconContainer}>
@@ -131,6 +219,7 @@ export default function SaveAddressScreen() {
             onChangeText={setApartmentRoad}
           />
         </View>
+        {saveAs === 'Others' && <TextInput placeholder="Enter a name for this address" style={styles.input} placeholderTextColor="#94A3B8" value={saveAsName} onChangeText={setSaveAsName} />}
 
         {/* Save As Section */}
         <Text style={styles.saveAsLabel}>Save As</Text>
@@ -167,12 +256,15 @@ export default function SaveAddressScreen() {
           </View>
         )}
 
+        {error ? <Text accessibilityRole="alert" style={{ color: '#FCA5A5', marginBottom: 12 }}>{error}</Text> : null}
+
         {/* Save Address Button */}
         <TouchableOpacity 
           style={styles.saveButton}
-          onPress={handleSave}
+          onPress={() => void handleSave()}
+          disabled={isSaving}
         >
-          <Text style={styles.saveButtonText}>Save Address</Text>
+          <Text style={styles.saveButtonText}>{isSaving ? 'Saving…' : 'Save Address'}</Text>
         </TouchableOpacity>
       </ScrollView>
     </View>
@@ -221,7 +313,28 @@ const styles = StyleSheet.create({
   },
   contentContainer: {
     paddingHorizontal: 20,
-    paddingTop: 24,
+    paddingTop: 16,
+  },
+  mapPreview: {
+    width: '100%',
+    overflow: 'hidden',
+    borderRadius: 10,
+    marginBottom: 16,
+  },
+  mapPreviewFallback: {
+    width: '100%',
+    backgroundColor: '#1E293B',
+    borderRadius: 10,
+    marginBottom: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+  },
+  mapPreviewFallbackText: {
+    color: '#CBD5E1',
+    fontSize: 13,
+    textAlign: 'center',
+    marginTop: 8,
   },
   locationInfo: {
     flexDirection: 'row',

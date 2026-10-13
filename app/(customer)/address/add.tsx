@@ -7,6 +7,9 @@ import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, TextI
 import { WebView } from 'react-native-webview';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { addressStorage } from '../../../src/utils/addressStorage';
+import AddressMap from '../../../src/components/customer/AddressMap';
+import { reverseGeocodeOpenStreetMapPlace, searchOpenStreetMapPlaces, PlaceSearchResult } from '../../../src/services/placeSearch.service';
+import { getBrowserCurrentPosition, getBrowserLocationError } from '../../../src/utils/browserLocation';
 import { COLORS, FACTORY_LOCATION, GOOGLE_MAPS_API_KEY } from '../../../src/utils/constants';
 import { ensureForegroundLocationPermission, getCurrentPositionWithTimeout } from '../../../src/utils/location';
 
@@ -21,40 +24,6 @@ interface LocationData {
   fullAddress: string;
 }
 
-let googleMapsLoadingPromise: Promise<void> | null = null;
-
-const loadGoogleMaps = (apiKey: string): Promise<void> => {
-  if (typeof window === 'undefined') return Promise.reject(new Error('Google Maps requires a browser'));
-  const browserWindow = window as any;
-  if (browserWindow.google?.maps) return Promise.resolve();
-  if (googleMapsLoadingPromise) return googleMapsLoadingPromise;
-
-  googleMapsLoadingPromise = new Promise<void>((resolve, reject) => {
-    const existingScript = document.querySelector<HTMLScriptElement>('script[data-hysafe-google-maps], script[src*="maps.googleapis.com/maps/api/js"]');
-    const script = existingScript || document.createElement('script');
-    const fail = () => reject(new Error('Google Maps failed to load'));
-    const loaded = () => browserWindow.google?.maps ? resolve() : fail();
-    browserWindow.gm_authFailure = fail;
-    if (existingScript) {
-      script.addEventListener('load', loaded, { once: true });
-      script.addEventListener('error', fail, { once: true });
-      if (browserWindow.google?.maps) resolve();
-      return;
-    }
-    script.dataset.hysafeGoogleMaps = 'true';
-    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}`;
-    script.async = true;
-    script.defer = true;
-    script.onload = loaded;
-    script.onerror = fail;
-    document.head.appendChild(script);
-  }).catch((error) => {
-    googleMapsLoadingPromise = null;
-    throw error;
-  });
-  return googleMapsLoadingPromise;
-};
-
 export default function AddAddressScreen() {
   const { t } = useTranslation();
   const router = useRouter();
@@ -63,9 +32,14 @@ export default function AddAddressScreen() {
   
   const [isLoadingLocation, setIsLoadingLocation] = useState(false);
   const [searchText, setSearchText] = useState('');
+  const [mapSearchResults, setMapSearchResults] = useState<PlaceSearchResult[]>([]);
+  const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
+  const [hasSearchedPlaces, setHasSearchedPlaces] = useState(false);
+  const [placeSearchError, setPlaceSearchError] = useState('');
   const [locationData, setLocationData] = useState<LocationData | null>(null);
   const [locationError, setLocationError] = useState('');
   const [locationConfirmed, setLocationConfirmed] = useState(false);
+  const [hasSelectedLocation, setHasSelectedLocation] = useState(false);
   const [houseNumber, setHouseNumber] = useState('');
   const [apartmentRoad, setApartmentRoad] = useState('');
   const [saveAs, setSaveAs] = useState('Home');
@@ -74,14 +48,61 @@ export default function AddAddressScreen() {
   const hasInitialized = useRef(false);
   const [isUpdatingLocation, setIsUpdatingLocation] = useState(false);
   const webViewRef = useRef<WebView>(null);
-  const webMapContainerRef = useRef<HTMLDivElement | null>(null);
-  const webMapRef = useRef<any>(null);
-  const webMarkerRef = useRef<any>(null);
-  const webMapListenersRef = useRef<any[]>([]);
-  const [webMapUnavailable, setWebMapUnavailable] = useState(false);
   const reverseGeocodeRequest = useRef(0);
+  const placeSearchRequest = useRef(0);
+  const placeSearchTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const skipPlaceSearchFor = useRef<string | null>(null);
   
   const fromCurrentLocation = params.fromCurrentLocation === 'true';
+
+  const runPlaceSearch = async (query: string, request: number) => {
+    try {
+      const results = await searchOpenStreetMapPlaces(query);
+      if (request !== placeSearchRequest.current) return;
+      setMapSearchResults(results);
+      setHasSearchedPlaces(true);
+      if (results.length === 0) setPlaceSearchError('No matching places found. Try a more specific address.');
+    } catch {
+      if (request !== placeSearchRequest.current) return;
+      setMapSearchResults([]);
+      setHasSearchedPlaces(true);
+      setPlaceSearchError('Place search is unavailable right now. You can still select a point on the map.');
+    } finally {
+      if (request === placeSearchRequest.current) setIsSearchingPlaces(false);
+    }
+  };
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const query = searchText.trim();
+    const request = ++placeSearchRequest.current;
+    if (placeSearchTimeout.current) clearTimeout(placeSearchTimeout.current);
+    if (skipPlaceSearchFor.current === query) {
+      skipPlaceSearchFor.current = null;
+      setIsSearchingPlaces(false);
+      setMapSearchResults([]);
+      setPlaceSearchError('');
+      setHasSearchedPlaces(false);
+      return;
+    }
+    setMapSearchResults([]);
+    setPlaceSearchError('');
+    setHasSearchedPlaces(false);
+    if (query.length < 3) {
+      setIsSearchingPlaces(false);
+      return;
+    }
+    setIsSearchingPlaces(true);
+    placeSearchTimeout.current = setTimeout(() => void runPlaceSearch(query, request), 350);
+    return () => {
+      if (placeSearchTimeout.current) clearTimeout(placeSearchTimeout.current);
+      if (placeSearchRequest.current === request) placeSearchRequest.current += 1;
+    };
+  }, [searchText]);
+
+  useEffect(() => () => {
+    if (placeSearchTimeout.current) clearTimeout(placeSearchTimeout.current);
+  }, []);
 
   // Initialize with params if coming from "Use my current location"
   useEffect(() => {
@@ -115,8 +136,13 @@ export default function AddAddressScreen() {
       };
       
       setLocationData(newLocationData);
+      setHasSelectedLocation(true);
       setLocationConfirmed(false);
       if (params.type) setSaveAs(String(params.type));
+      if (params.edit === 'true') {
+        setApartmentRoad(String(params.fullAddress || ''));
+        setHouseNumber('');
+      }
       
       // Update map location
       updateMapLocation(newLocationData.latitude, newLocationData.longitude);
@@ -124,71 +150,58 @@ export default function AddAddressScreen() {
       hasInitialized.current = true;
       if (params.edit === 'true') {
         setLocationError('This saved address has no stored coordinates. Select its location on the map before saving the edit.');
-      } else {
+      } else if (Platform.OS !== 'web') {
+        // Preserve the existing native flow. On web, request geolocation only
+        // after the customer taps the Current Location button.
         handleGetCurrentLocation();
       }
     }
   }, []);
 
-  useEffect(() => {
-    if (Platform.OS === 'web' && locationData && webMapRef.current) {
-      updateMapLocation(locationData.latitude, locationData.longitude);
-    }
-  }, [locationData?.latitude, locationData?.longitude]);
-
   const handleGetCurrentLocation = async () => {
+    const locationRequest = ++reverseGeocodeRequest.current;
+    placeSearchRequest.current += 1;
+    if (placeSearchTimeout.current) clearTimeout(placeSearchTimeout.current);
+    setMapSearchResults([]);
+    setIsSearchingPlaces(false);
+    setHasSearchedPlaces(false);
+    setPlaceSearchError('');
     setIsLoadingLocation(true);
+    setLocationError('');
     try {
-      if (!(await ensureForegroundLocationPermission())) {
-        setLocationError('Location permission is denied. You can still choose a location on the map or search for a place.');
-        setIsLoadingLocation(false);
-        return;
+      let latitude: number;
+      let longitude: number;
+      if (Platform.OS === 'web') {
+        const position = await getBrowserCurrentPosition();
+        latitude = position.latitude;
+        longitude = position.longitude;
+      } else {
+        if (!(await ensureForegroundLocationPermission())) {
+          setLocationError('Location permission is denied. You can still choose a location on the map or search for a place.');
+          return;
+        }
+        const position = await getCurrentPositionWithTimeout();
+        latitude = position.coords.latitude;
+        longitude = position.coords.longitude;
       }
 
-      const location = await getCurrentPositionWithTimeout();
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+        throw new Error('The device returned invalid coordinates. Choose a point on the map or enter the address manually.');
+      }
+      if (locationRequest !== reverseGeocodeRequest.current) return;
 
       const selected = {
-        latitude: location.coords.latitude,
-        longitude: location.coords.longitude,
+        latitude,
+        longitude,
         street: '', city: '', region: '', postalCode: '', name: '', fullAddress: '',
       };
       setLocationData(selected);
+      setHasSelectedLocation(true);
       setLocationConfirmed(false);
       setLocationError('');
-      reverseGeocodeRequest.current += 1;
-      setIsUpdatingLocation(false);
-      const locationRequest = reverseGeocodeRequest.current;
-      updateMapLocation(selected.latitude, selected.longitude);
-
-      try {
-        const [address] = await Location.reverseGeocodeAsync(selected);
-
-      const fullAddress = [
-        address?.name,
-        address?.street,
-        address?.city,
-        address?.region,
-        address?.postalCode,
-      ].filter(Boolean).join(', ');
-
-      const newLocationData = {
-        latitude: selected.latitude,
-        longitude: selected.longitude,
-        street: address?.street || '',
-        city: address?.city || '',
-        region: address?.region || '',
-        postalCode: address?.postalCode || '',
-        name: address?.name || '',
-        fullAddress,
-      };
-      
-      if (locationRequest === reverseGeocodeRequest.current) {
-        setLocationData(newLocationData);
-        setLocationError(fullAddress ? '' : 'We could not resolve this location to an address. Enter the delivery address below before confirming.');
-      }
-      } catch {
-        if (locationRequest === reverseGeocodeRequest.current) setLocationError('Location found, but its address could not be resolved. Enter the delivery address below before confirming.');
-      }
+      setIsUpdatingLocation(true);
+      if (Platform.OS !== 'web') updateMapLocation(selected.latitude, selected.longitude);
+      await resolveSelectedAddress(selected.latitude, selected.longitude, locationRequest);
     } catch (error: any) {
       // Location unavailable - this is expected if location services are disabled
       // Only log if it's not a permission or availability issue
@@ -196,7 +209,13 @@ export default function AddAddressScreen() {
         console.warn('Location error:', error);
       }
       // Show user-friendly error message
-      setLocationError('Unable to get your current location. Check that location services are enabled, or choose a place manually.');
+      if (Platform.OS === 'web' && locationRequest === reverseGeocodeRequest.current) {
+        setLocationError(getBrowserLocationError(error));
+      } else if (locationRequest === reverseGeocodeRequest.current && (error?.code === 3 || error?.message?.toLowerCase().includes('timed out'))) {
+        setLocationError('Finding your location took too long. Try again or choose a point on the map.');
+      } else if (locationRequest === reverseGeocodeRequest.current) {
+        setLocationError(error?.message || 'Unable to get your current location. Choose a point on the map or enter the address manually.');
+      }
       // Don't set default location - let user manually select
     } finally {
       setIsLoadingLocation(false);
@@ -216,13 +235,6 @@ export default function AddAddressScreen() {
   };
 
   const updateMapLocation = (lat: number, lng: number) => {
-    if (Platform.OS === 'web') {
-      const position = { lat, lng };
-      webMarkerRef.current?.setPosition(position);
-      webMapRef.current?.setCenter(position);
-      webMapRef.current?.setZoom(15);
-      return;
-    }
     if (webViewRef.current) {
       webViewRef.current.injectJavaScript(`
         if (window.map && window.marker) {
@@ -235,112 +247,68 @@ export default function AddAddressScreen() {
     }
   };
 
-  const handleWebMapSelection = (latitude: number, longitude: number) => {
-    void handleMapRegionChangeComplete({ latitude, longitude });
-    const maps = (window as any).google?.maps;
-    if (!maps || !webMapRef.current) return;
-    const request = reverseGeocodeRequest.current;
-    new maps.Geocoder().geocode({ location: { lat: latitude, lng: longitude } }, (results: any[], status: string) => {
-      if (status !== 'OK' || !results?.[0] || request !== reverseGeocodeRequest.current) return;
-      const result = results[0];
-      const components = result.address_components || [];
-      const component = (type: string) => components.find((part: any) => part.types?.includes(type))?.long_name || '';
-      const street = [component('street_number'), component('route')].filter(Boolean).join(' ');
-      const city = component('locality') || component('sublocality') || component('administrative_area_level_2');
-      const region = component('administrative_area_level_1');
-      const postalCode = component('postal_code');
-      setLocationData({ latitude, longitude, street, city, region, postalCode, name: result.name || '', fullAddress: result.formatted_address || '' });
-      setLocationError(result.formatted_address ? '' : 'Address not available for this point. Enter the delivery address below before confirming.');
-      setIsUpdatingLocation(false);
-    });
-  };
-
-  useEffect(() => {
-    if (Platform.OS !== 'web') return;
-    let active = true;
-    if (!GOOGLE_MAPS_API_KEY) {
-      setWebMapUnavailable(true);
-      return;
-    }
-    loadGoogleMaps(GOOGLE_MAPS_API_KEY).then(() => {
-      if (!active || !webMapContainerRef.current) return;
-      const maps = (window as any).google.maps;
-      const initialPosition = locationData
-        ? { lat: locationData.latitude, lng: locationData.longitude }
-        : { lat: FACTORY_LOCATION.lat, lng: FACTORY_LOCATION.lng };
-      const map = new maps.Map(webMapContainerRef.current, { center: initialPosition, zoom: 16, streetViewControl: false, fullscreenControl: true, gestureHandling: 'greedy' });
-      const marker = new maps.Marker({ position: initialPosition, map, draggable: true, title: 'Drag to set your location' });
-      webMapRef.current = map;
-      webMarkerRef.current = marker;
-      const clickListener = map.addListener('click', (event: any) => {
-        if (!event.latLng) return;
-        const point = { lat: event.latLng.lat(), lng: event.latLng.lng() };
-        marker.setPosition(point);
-        handleWebMapSelection(point.lat, point.lng);
-      });
-      const dragListener = marker.addListener('dragend', (event: any) => {
-        if (event.latLng) handleWebMapSelection(event.latLng.lat(), event.latLng.lng());
-      });
-      webMapListenersRef.current = [clickListener, dragListener];
-    }).catch(() => {
-      if (active) setWebMapUnavailable(true);
-    });
-    return () => {
-      active = false;
-      webMapListenersRef.current.forEach((listener) => listener.remove?.());
-      webMapListenersRef.current = [];
-      webMarkerRef.current?.setMap(null);
-      webMarkerRef.current = null;
-      webMapRef.current = null;
-    };
-  }, []);
-
-  const handleMapRegionChangeComplete = async (region: { latitude: number; longitude: number }) => {
-    if (!Number.isFinite(region.latitude) || !Number.isFinite(region.longitude) || Math.abs(region.latitude) > 90 || Math.abs(region.longitude) > 180) return;
-    const request = ++reverseGeocodeRequest.current;
-    setLocationConfirmed(false);
-    setLocationData({ latitude: region.latitude, longitude: region.longitude, street: '', city: '', region: '', postalCode: '', name: '', fullAddress: '' });
-    setLocationError('');
-    
-    setIsUpdatingLocation(true);
+  const resolveSelectedAddress = async (latitude: number, longitude: number, request: number) => {
     try {
-      const [address] = await Location.reverseGeocodeAsync({
-        latitude: region.latitude,
-        longitude: region.longitude,
-      });
+      if (Platform.OS === 'web') {
+        const result = await reverseGeocodeOpenStreetMapPlace(latitude, longitude);
+        if (request !== reverseGeocodeRequest.current) return;
+        if (!result) {
+          setLocationError('Address not available for this point. The coordinates are selected; you can enter the address manually.');
+          return;
+        }
+        setLocationData({ latitude, longitude, street: result.street, city: result.city, region: result.region, postalCode: result.postalCode, name: result.name, fullAddress: result.fullAddress });
+        setLocationError('');
+        return;
+      }
 
-      const fullAddress = [
-        address?.name,
-        address?.street,
-        address?.city,
-        address?.region,
-        address?.postalCode,
-      ].filter(Boolean).join(', ');
-
+      const [address] = await Location.reverseGeocodeAsync({ latitude, longitude });
       if (request !== reverseGeocodeRequest.current) return;
-      setLocationData({
-        latitude: region.latitude,
-        longitude: region.longitude,
-        street: address?.street || '',
-        city: address?.city || '',
-        region: address?.region || '',
-        postalCode: address?.postalCode || '',
-        name: address?.name || '',
-        fullAddress,
-      });
-      setLocationError(fullAddress ? '' : 'Address not available for this point. Enter the delivery address below before confirming.');
-    } catch (error) {
+      const fullAddress = [address?.name, address?.street, address?.city, address?.region, address?.postalCode].filter(Boolean).join(', ');
+      setLocationData({ latitude, longitude, street: address?.street || '', city: address?.city || '', region: address?.region || '', postalCode: address?.postalCode || '', name: address?.name || '', fullAddress });
+      setLocationError(fullAddress ? '' : 'Address not available for this point. The coordinates are selected; you can enter the address manually.');
+    } catch {
       if (request !== reverseGeocodeRequest.current) return;
-      console.warn('Reverse geocoding failed:', error);
-      setLocationError('Address lookup failed. You can enter the delivery address below and confirm this map location.');
+      setLocationError('Address lookup failed. The selected coordinates are still available; enter the address manually.');
     } finally {
       if (request === reverseGeocodeRequest.current) setIsUpdatingLocation(false);
     }
   };
 
+  const handleMapRegionChangeComplete = async (region: { latitude: number; longitude: number }) => {
+    if (!Number.isFinite(region.latitude) || !Number.isFinite(region.longitude) || Math.abs(region.latitude) > 90 || Math.abs(region.longitude) > 180) return;
+    const request = ++reverseGeocodeRequest.current;
+    placeSearchRequest.current += 1;
+    if (placeSearchTimeout.current) clearTimeout(placeSearchTimeout.current);
+    setMapSearchResults([]);
+    setIsSearchingPlaces(false);
+    setHasSearchedPlaces(false);
+    setPlaceSearchError('');
+    setLocationConfirmed(false);
+    setLocationData({ latitude: region.latitude, longitude: region.longitude, street: '', city: '', region: '', postalCode: '', name: '', fullAddress: '' });
+    setHasSelectedLocation(true);
+    setLocationError('');
+
+    setIsUpdatingLocation(true);
+    void resolveSelectedAddress(region.latitude, region.longitude, request);
+  };
+
   const handleSearchLocation = async () => {
     const query = searchText.trim();
-    if (query.length < 3) return;
+    if (query.length < 3) {
+      setPlaceSearchError('Enter at least 3 characters to search for a place.');
+      return;
+    }
+    if (Platform.OS === 'web') {
+      if (isSearchingPlaces) return;
+      if (placeSearchTimeout.current) clearTimeout(placeSearchTimeout.current);
+      const request = ++placeSearchRequest.current;
+      setIsSearchingPlaces(true);
+      setHasSearchedPlaces(false);
+      setPlaceSearchError('');
+      setMapSearchResults([]);
+      void runPlaceSearch(query, request);
+      return;
+    }
     setIsLoadingLocation(true);
     setLocationError('');
     try {
@@ -350,6 +318,7 @@ export default function AddAddressScreen() {
         return;
       }
       const selected: LocationData = { latitude: result.latitude, longitude: result.longitude, street: '', city: '', region: '', postalCode: '', name: '', fullAddress: '' };
+      setHasSelectedLocation(true);
       setLocationData(selected);
       setLocationConfirmed(false);
       reverseGeocodeRequest.current += 1;
@@ -374,6 +343,32 @@ export default function AddAddressScreen() {
     } finally {
       setIsLoadingLocation(false);
     }
+  };
+
+  const handleSelectMapSearchResult = (result: PlaceSearchResult) => {
+    reverseGeocodeRequest.current += 1;
+    placeSearchRequest.current += 1;
+    if (placeSearchTimeout.current) clearTimeout(placeSearchTimeout.current);
+    setIsSearchingPlaces(false);
+    setHasSearchedPlaces(false);
+    setPlaceSearchError('');
+    setIsUpdatingLocation(false);
+    setLocationData({
+      latitude: result.latitude,
+      longitude: result.longitude,
+      street: result.street,
+      city: result.city,
+      region: result.region,
+      postalCode: result.postalCode,
+      name: result.name,
+      fullAddress: result.fullAddress,
+    });
+    setHasSelectedLocation(true);
+    setLocationConfirmed(false);
+    setLocationError('');
+    setMapSearchResults([]);
+    skipPlaceSearchFor.current = result.name;
+    setSearchText(result.name);
   };
 
   const generateMapHTML = (initialLat: number, initialLng: number) => {
@@ -566,7 +561,21 @@ export default function AddAddressScreen() {
   };
 
   const handleConfirm = async () => {
-    const typedAddress = [houseNumber, apartmentRoad, locationData?.fullAddress]
+    if (Platform.OS === 'web') {
+      if (!locationData || !hasSelectedLocation || !Number.isFinite(locationData.latitude) || !Number.isFinite(locationData.longitude) || Math.abs(locationData.latitude) > 90 || Math.abs(locationData.longitude) > 180) {
+        setLocationError('Choose a location on the map, search for a place, or use your current location before continuing.');
+        return;
+      }
+      router.push({ pathname: '/(customer)/address/save', params: {
+        latitude: String(locationData.latitude), longitude: String(locationData.longitude),
+        name: locationData.name, street: locationData.street, city: locationData.city,
+        region: locationData.region, postalCode: locationData.postalCode,
+        fullAddress: locationData.fullAddress, type: String(params.type || 'Home'),
+        edit: String(params.edit || ''), addressId: String(params.addressId || ''),
+      }});
+      return;
+    }
+    const typedAddress = [houseNumber, apartmentRoad, params.edit === 'true' ? '' : locationData?.fullAddress]
       .filter((value, index, values) => Boolean(value) && values.indexOf(value) === index)
       .join(', ');
     if (!locationData || !Number.isFinite(locationData.latitude) || !Number.isFinite(locationData.longitude) || Math.abs(locationData.latitude) > 90 || Math.abs(locationData.longitude) > 180 || (locationData.latitude === 0 && locationData.longitude === 0)) {
@@ -603,13 +612,13 @@ export default function AddAddressScreen() {
       // Save address to storage
       await addressStorage.addAddress(addressToSave);
       // Set as selected address
-      await addressStorage.setSelectedAddressId(addressId);
+      if (params.edit !== 'true') await addressStorage.setSelectedAddressId(addressId);
 
       if (fromCurrentLocation || params.edit === 'true') {
-        router.replace('/(customer)/address/search');
+        router.replace('/(customer)');
       } else {
         Alert.alert(t('Success'), t('addressSavedSuccess'), [
-          { text: t('ok'), onPress: () => router.replace('/(customer)/address/search') }
+          { text: t('ok'), onPress: () => router.replace('/(customer)') }
         ]);
       }
     } catch (error) {
@@ -629,17 +638,24 @@ export default function AddAddressScreen() {
   };
 
   const mapHtml = useMemo(() => generateMapHTML(FACTORY_LOCATION.lat, FACTORY_LOCATION.lng), []);
+  const parameterLatitude = Number(params.latitude);
+  const parameterLongitude = Number(params.longitude);
+  const hasValidParameterCoordinates = Boolean(params.latitude && params.longitude) &&
+    Number.isFinite(parameterLatitude) && Math.abs(parameterLatitude) <= 90 &&
+    Number.isFinite(parameterLongitude) && Math.abs(parameterLongitude) <= 180;
 
   return (
     <View style={styles.container}>
-      {/* WebView is native-only; web uses the address form below. */}
-      {Platform.OS === 'web' ? (webMapUnavailable ? (
-        <View style={styles.webAddressPanel}>
-          <Ionicons name="location-outline" size={30} color={COLORS.primary} />
-          <Text style={styles.webAddressTitle}>Map unavailable on web</Text>
-          <Text style={styles.webAddressHint}>The interactive map could not be loaded. You can still enter your address and continue.</Text>
-        </View>
-      ) : React.createElement('div', { ref: webMapContainerRef, style: { width: '100%', height: '100%', minHeight: 260, flex: 1 } })) : !GOOGLE_MAPS_API_KEY ? (
+      {/* Leaflet is web-only; the existing Google Maps WebView remains for native builds. */}
+      {Platform.OS === 'web' ? (
+        <AddressMap
+          latitude={locationData?.latitude ?? (hasValidParameterCoordinates ? parameterLatitude : FACTORY_LOCATION.lat)}
+          longitude={locationData?.longitude ?? (hasValidParameterCoordinates ? parameterLongitude : FACTORY_LOCATION.lng)}
+          onLocationChange={(latitude, longitude) => void handleMapRegionChangeComplete({ latitude, longitude })}
+          showZoomControls
+          markerVisible={hasSelectedLocation}
+        />
+      ) : !GOOGLE_MAPS_API_KEY ? (
         <View style={styles.webAddressPanel}>
           <Ionicons name="map-outline" size={30} color={COLORS.primary} />
           <Text style={styles.webAddressTitle}>Map configuration required</Text>
@@ -681,51 +697,92 @@ export default function AddAddressScreen() {
         domStorageEnabled={true}
       />}
 
-      {/* Top Bar Container */}
+      {/* Top controls */}
       <View style={[styles.topBarContainer, { top: insets.top + 10 }]}>
-        {/* Back Button */}
-        <TouchableOpacity 
+        <TouchableOpacity
           style={styles.backButton}
           onPress={() => router.back()}
+          accessibilityLabel="Go back"
         >
-          <Feather name="arrow-left" size={24} color="#FFFFFF" />
+          <Feather name="arrow-left" size={22} color={COLORS.text} />
         </TouchableOpacity>
 
-        {/* Search Bar */}
-        <View style={styles.searchContainer}>
-          <Feather name="search" size={18} color="#64748B" />
-          <TextInput 
-            placeholder="Try Jp nagar, siri gardeniam, etc." 
-            style={styles.searchInput}
-            placeholderTextColor="#94A3B8"
-            value={searchText}
-            onChangeText={(value) => {
-              setSearchText(value);
-              setLocationConfirmed(false);
-              setLocationError('');
-            }}
-            onSubmitEditing={handleSearchLocation}
-            returnKeyType="search"
-          />
-        </View>
-
+        <View style={styles.searchSection}>
+          <View style={styles.searchContainer}>
+            <Feather name="search" size={18} color="#64748B" />
+            <TextInput
+              placeholder="Search address or place"
+              style={styles.searchInput}
+              placeholderTextColor="#64748B"
+              value={searchText}
+              onChangeText={(value) => {
+                setSearchText(value);
+                setMapSearchResults([]);
+                setLocationConfirmed(false);
+                setLocationError('');
+              }}
+              onSubmitEditing={handleSearchLocation}
+              returnKeyType="search"
+              accessibilityLabel="Search address"
+            />
+            {isSearchingPlaces || isLoadingLocation ? (
+              <ActivityIndicator size="small" color={COLORS.primary} />
+            ) : (
+              <TouchableOpacity onPress={handleSearchLocation} accessibilityLabel="Search places">
+                <Feather name="arrow-right" size={20} color={COLORS.primary} />
+              </TouchableOpacity>
+            )}
+          </View>
+          {(isSearchingPlaces || placeSearchError || hasSearchedPlaces || mapSearchResults.length > 0) && (
+            <ScrollView style={styles.mapSearchResults} keyboardShouldPersistTaps="handled">
+              {isSearchingPlaces ? <View style={styles.searchStatus}><ActivityIndicator size="small" color={COLORS.primary} /><Text style={styles.searchStatusMessage}>Searching places…</Text></View> : null}
+              {placeSearchError ? <Text style={styles.searchStatusError}>{placeSearchError}</Text> : null}
+              {!isSearchingPlaces && !placeSearchError && hasSearchedPlaces && mapSearchResults.length === 0 ? <Text style={styles.searchStatusMessage}>No matching places found.</Text> : null}
+              {mapSearchResults.map((result) => (
+                <TouchableOpacity
+                  key={result.id}
+                  style={styles.mapSearchResult}
+                  onPress={() => handleSelectMapSearchResult(result)}
+                >
+                  <Ionicons name="location-outline" size={18} color={COLORS.primary} />
+                  <View style={styles.mapSearchResultText}>
+                    <Text style={styles.mapSearchResultName} numberOfLines={1}>{result.name}</Text>
+                    <Text style={styles.mapSearchResultAddress} numberOfLines={2}>{result.fullAddress}</Text>
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          )}
           {locationError ? <Text style={styles.locationError}>{locationError}</Text> : null}
           {locationData ? <Text style={styles.coordinatesText}>Selected coordinates: {locationData.latitude.toFixed(6)}, {locationData.longitude.toFixed(6)}</Text> : null}
+        </View>
 
-        {/* GPS Button */}
-        <TouchableOpacity 
+        <TouchableOpacity
           style={styles.gpsButton}
           onPress={handleGetCurrentLocation}
           disabled={isLoadingLocation}
+          accessibilityLabel="Use current location"
         >
-          {isLoadingLocation ? (
-            <ActivityIndicator size="small" color={COLORS.text} />
-          ) : (
-            <Ionicons name="locate" size={22} color={COLORS.text} />
-          )}
+          {isLoadingLocation ? <ActivityIndicator size="small" color={COLORS.text} /> : <Ionicons name="locate" size={22} color={COLORS.text} />}
         </TouchableOpacity>
       </View>
 
+      {/* Map preview and confirmation on web; retain the existing native form flow. */}
+      {Platform.OS === 'web' ? (
+      <View style={[styles.bottomSheet, styles.mapConfirmPanel, { paddingBottom: insets.bottom + 14 }]}>
+        <View style={styles.locationInfo}>
+          <View style={styles.locationIconContainer}><Ionicons name="location-sharp" size={24} color="#102841" /></View>
+          <View style={styles.locationTextContainer}>
+            <Text style={styles.locationTitle}>{isUpdatingLocation ? 'Finding address…' : locationData?.name || (hasSelectedLocation ? 'Selected location' : 'Choose a delivery location')}</Text>
+            <Text style={styles.locationAddress} numberOfLines={2}>{locationData?.fullAddress || (hasSelectedLocation ? `${locationData?.latitude.toFixed(5)}, ${locationData?.longitude.toFixed(5)}` : 'Tap the map, search for a place, or use your current location.')}</Text>
+          </View>
+        </View>
+        {locationError ? <Text style={styles.locationError}>{locationError}</Text> : null}
+        <TouchableOpacity style={styles.confirmButton} onPress={handleConfirm} disabled={isLoadingLocation || isUpdatingLocation} accessibilityRole="button">
+          <Text style={styles.confirmButtonText}>Confirm Location</Text>
+        </TouchableOpacity>
+      </View>
+      ) : <>
       {/* Bottom Sheet */}
       <View style={[styles.bottomSheet, { paddingBottom: insets.bottom > 0 ? insets.bottom + 16 : 16 }]}>
         <ScrollView 
@@ -747,18 +804,14 @@ export default function AddAddressScreen() {
              </View>
          </View>
 
-          {/* Information Box - Hide for current location flow */}
-      {(!fromCurrentLocation || !locationData?.fullAddress) && (
+          {(!fromCurrentLocation || !locationData?.fullAddress) && <>
          <View style={styles.infoBox}>
             <Text style={styles.infoText}>
-                The more accurate your address, the quicker we can reach you!
+                Add house and area details to help us deliver to the selected location.
             </Text>
          </View>
-          )}
 
-          {/* Form Inputs - Hide for current location flow */}
-          {(!fromCurrentLocation || !locationData?.fullAddress) && (
-            <>
+          {/* Address and label fields */}
          <View style={styles.form}>
             <TextInput 
                 placeholder="House / Flat / Block number."
@@ -824,8 +877,7 @@ export default function AddAddressScreen() {
             />
          </View>
               )}
-            </>
-          )}
+          </>}
 
           {/* Confirm/Proceed Button */}
           <TouchableOpacity 
@@ -834,11 +886,12 @@ export default function AddAddressScreen() {
             disabled={isUpdatingLocation || isLoadingLocation}
           >
             <Text style={styles.confirmButtonText}>
-              {!locationConfirmed ? 'Confirm Location' : fromCurrentLocation ? 'Continue' : 'Save Address'}
+              {!locationConfirmed ? 'Confirm Location' : 'Save Address'}
             </Text>
           </TouchableOpacity>
         </ScrollView>
       </View>
+      </>}
     </View>
   );
 }
@@ -865,39 +918,33 @@ const styles = StyleSheet.create({
   webAddressHint: { fontSize: 14, color: COLORS.textLight, textAlign: 'center', marginTop: 8 },
   locationError: { color: '#B42318', fontSize: 13, marginHorizontal: 16, marginTop: 8 },
   coordinatesText: { color: COLORS.textLight, fontSize: 11, marginHorizontal: 16, marginTop: 4 },
-  customMarker: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  markerPin: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: COLORS.primary,
-    borderWidth: 3,
-    borderColor: 'white',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4,
-    elevation: 5,
-  },
   topBarContainer: {
     position: 'absolute',
     left: 16,
     right: 16,
     flexDirection: 'row',
     alignItems: 'center',
-    zIndex: 20,
+    zIndex: 1100,
   },
   backButton: {
     justifyContent: 'center',
     alignItems: 'center',
-    padding: 8,
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
     marginRight: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.18,
+    shadowRadius: 4,
+    elevation: 5,
+  },
+  searchSection: {
+    flex: 1,
+    position: 'relative',
   },
   searchContainer: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'white',
@@ -918,6 +965,60 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: COLORS.text,
   },
+  mapSearchResults: {
+    position: 'absolute',
+    top: 54,
+    left: 0,
+    right: 0,
+    maxHeight: 280,
+    overflow: 'hidden',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.2,
+    shadowRadius: 6,
+    elevation: 8,
+  },
+  mapSearchResult: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
+  mapSearchResultText: {
+    flex: 1,
+    marginLeft: 10,
+  },
+  mapSearchResultName: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: COLORS.text,
+  },
+  mapSearchResultAddress: {
+    marginTop: 2,
+    fontSize: 12,
+    color: COLORS.textLight,
+  },
+  searchStatus: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+  },
+  searchStatusMessage: {
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    color: COLORS.textLight,
+    fontSize: 13,
+  },
+  searchStatusError: {
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    color: '#B42318',
+    fontSize: 13,
+  },
   gpsButton: {
     width: 44,
     height: 44,
@@ -937,18 +1038,29 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     right: 0,
+    // Keep the Leaflet map's center and selected pin above the address sheet.
+    height: '48%',
     backgroundColor: '#F0F9FF',
       borderTopLeftRadius: 24,
       borderTopRightRadius: 24,
-    maxHeight: '55%',
+    maxHeight: '62%',
+    zIndex: 1000,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: -4 },
     shadowOpacity: 0.3,
     shadowRadius: 8,
     elevation: 8,
   },
+  mapConfirmPanel: {
+    height: 'auto',
+    maxHeight: '38%',
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    paddingHorizontal: 18,
+  },
   bottomSheetScrollView: {
     flex: 1,
+    minHeight: 0,
   },
   bottomSheetContentContainer: {
     paddingHorizontal: 24,

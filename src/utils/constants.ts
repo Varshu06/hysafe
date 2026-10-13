@@ -120,9 +120,9 @@ export const SERVICE_RADIUS_KM = Number(
   process.env.EXPO_PUBLIC_SERVICE_RADIUS_KM || 5
 );
 
-// Google Maps JavaScript API key for the interactive address map in the WebView.
-// This is bundled in the mobile app; restrict it to Maps JavaScript API and the
-// app's allowed origins/restrictions in Google Cloud. Never put a server key here.
+// Optional Google Maps JavaScript API key for the existing native Android
+// address map WebView. The customer web map uses Leaflet/OpenStreetMap.
+// Restrict this browser key in Google Cloud; never put a server key here.
 export const GOOGLE_MAPS_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY?.trim() || "";
 
 // Google OAuth Client IDs

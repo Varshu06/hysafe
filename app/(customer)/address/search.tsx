@@ -2,13 +2,15 @@ import { Feather, Ionicons, MaterialIcons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View, Modal } from 'react-native';
+import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View, Modal } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../../src/context/AuthContext';
 import { addressStorage, SavedAddress } from '../../../src/utils/addressStorage';
 import { COLORS } from '../../../src/utils/constants';
 import { ensureForegroundLocationPermission, getCurrentPositionWithTimeout } from '../../../src/utils/location';
+import { getBrowserCurrentPosition, getBrowserLocationError } from '../../../src/utils/browserLocation';
+import { searchOpenStreetMapPlaces } from '../../../src/services/placeSearch.service';
 
 export default function AddressSearchScreen() {
   const { t } = useTranslation();
@@ -16,11 +18,13 @@ export default function AddressSearchScreen() {
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const [isLoadingLocation, setIsLoadingLocation] = useState(false);
+  const [locationError, setLocationError] = useState('');
   const [searchText, setSearchText] = useState('');
   const [showAllAddresses, setShowAllAddresses] = useState(false);
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
   const [showMenuForAddress, setShowMenuForAddress] = useState<string | null>(null);
+  const [deleteAddressId, setDeleteAddressId] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
@@ -32,12 +36,15 @@ export default function AddressSearchScreen() {
     try {
       const addresses = await addressStorage.getAllAddresses(user);
       setSavedAddresses(addresses);
-      if (addresses.length > 0 && !selectedAddressId) setSelectedAddressId(addresses[0].id);
+      const storedId = await addressStorage.getSelectedAddressId();
+      const validSelection = storedId && addresses.some((address) => address.id === storedId) ? storedId : null;
+      if (storedId && !validSelection) await addressStorage.setSelectedAddressId('');
+      setSelectedAddressId(validSelection);
     } catch (error) {
       console.error('Could not load saved addresses:', error);
       Alert.alert(t('error'), t('addressesUnavailable'));
     }
-  }, [user, selectedAddressId, t]);
+  }, [user, t]);
 
   useEffect(() => {
     loadAddresses();
@@ -52,7 +59,21 @@ export default function AddressSearchScreen() {
 
   const handleUseCurrentLocation = async () => {
     setIsLoadingLocation(true);
+    setLocationError('');
     try {
+      if (Platform.OS === 'web') {
+        const position = await getBrowserCurrentPosition();
+        router.push({
+          pathname: '/(customer)/address/add',
+          params: {
+            latitude: position.latitude.toString(),
+            longitude: position.longitude.toString(),
+            fromCurrentLocation: 'true',
+          },
+        });
+        return;
+      }
+
       // Request permission
       if (!(await ensureForegroundLocationPermission())) {
         Alert.alert(
@@ -98,11 +119,8 @@ export default function AddressSearchScreen() {
       if (!error.message?.includes('location') && !error.message?.includes('permission')) {
         console.warn('Location error:', error);
       }
-      Alert.alert(
-        t('locationUnavailable'),
-        t('locationUnavailableDesc'),
-        [{ text: t('ok') }]
-      );
+      if (Platform.OS === 'web') setLocationError(getBrowserLocationError(error));
+      else Alert.alert(t('locationUnavailable'), t('locationUnavailableDesc'), [{ text: t('ok') }]);
     } finally {
       setIsLoadingLocation(false);
     }
@@ -133,9 +151,19 @@ export default function AddressSearchScreen() {
         addr.type.toLowerCase().includes(text.toLowerCase())
       );
 
-      // Try to use expo-location geocoding to search for new addresses
+      // Use low-volume Photon search on web; keep the existing native Expo geocoder.
       let geocodeResults: any[] = [];
       try {
+        if (Platform.OS === 'web') {
+          geocodeResults = (await searchOpenStreetMapPlaces(text)).map((result) => ({
+            id: result.id,
+            type: 'Search Result',
+            address: result.name,
+            fullAddress: result.fullAddress,
+            location: { lat: result.latitude, lng: result.longitude },
+            isSearchResult: true,
+          }));
+        } else {
         const results = await Location.geocodeAsync(text);
         const detailedResults = await Promise.all(
           results.map(async (result) => {
@@ -182,6 +210,7 @@ export default function AddressSearchScreen() {
           },
           isSearchResult: true,
         }));
+        }
       } catch (geocodeError) {
         console.warn('Location search failed:', geocodeError);
         setSearchError('Location search failed. Check your network connection and try again.');
@@ -328,6 +357,7 @@ export default function AddressSearchScreen() {
           <Feather name="chevron-right" size={22} color={COLORS.text} />
         )}
       </TouchableOpacity>
+      {Platform.OS === 'web' && locationError ? <Text style={styles.locationError}>{locationError}</Text> : null}
 
       <View style={styles.divider} />
 
@@ -335,6 +365,7 @@ export default function AddressSearchScreen() {
       {showSearchResults && searchResults.length > 0 && (
         <View style={styles.searchResultsContainer}>
           <Text style={styles.searchResultsTitle}>Search Results</Text>
+          {Platform.OS === 'web' && <Text style={styles.searchResultsAttribution}>Search data © OpenStreetMap contributors</Text>}
           <ScrollView style={styles.searchResultsList} showsVerticalScrollIndicator={false}>
             {searchResults.map((result) => (
               <TouchableOpacity
@@ -424,7 +455,7 @@ export default function AddressSearchScreen() {
                 </View>
                 <Text style={styles.addressDetail} numberOfLines={1}>{addr.address}</Text>
             </View>
-              <TouchableOpacity 
+              {addr.id !== 'profile-address' && <TouchableOpacity
                 style={styles.moreButton}
                 onPress={(e) => {
                   e.stopPropagation(); // Prevent triggering the parent onPress
@@ -432,7 +463,7 @@ export default function AddressSearchScreen() {
                 }}
               >
                 <Feather name="more-vertical" size={20} color={COLORS.text} />
-              </TouchableOpacity>
+              </TouchableOpacity>}
             </TouchableOpacity>
           );
         })}
@@ -497,31 +528,8 @@ export default function AddressSearchScreen() {
               style={[styles.menuItem, styles.menuItemDanger]}
               onPress={async () => {
                 if (showMenuForAddress) {
-                  Alert.alert(
-                    t('deleteAddress'),
-                    t('deleteAddressConfirm'),
-                    [
-                      { text: t('cancel'), style: 'cancel', onPress: () => setShowMenuForAddress(null) },
-                      {
-                        text: t('delete'),
-                        style: 'destructive',
-                        onPress: async () => {
-                          try {
-                            await addressStorage.removeAddress(showMenuForAddress);
-                            const currentSelected = await addressStorage.getSelectedAddressId();
-                            if (currentSelected === showMenuForAddress) {
-                              await addressStorage.setSelectedAddressId('');
-                            }
-                            await loadAddresses();
-                            setShowMenuForAddress(null);
-                          } catch (error) {
-                            console.error('Could not delete saved address:', error);
-                            Alert.alert(t('error'), t('addressNotDeleted'));
-                          }
-                        },
-                      },
-                    ]
-                  );
+                  setDeleteAddressId(showMenuForAddress);
+                  setShowMenuForAddress(null);
                 }
               }}
             >
@@ -530,6 +538,39 @@ export default function AddressSearchScreen() {
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
+      </Modal>
+      <Modal visible={deleteAddressId !== null} transparent animationType="fade" onRequestClose={() => setDeleteAddressId(null)}>
+        <View style={styles.menuOverlay}>
+          <View style={styles.deleteConfirmContainer}>
+            <Text style={styles.deleteConfirmTitle}>{t('deleteAddress')}</Text>
+            <Text style={styles.deleteConfirmMessage}>{t('deleteAddressConfirm')}</Text>
+            <View style={styles.deleteConfirmActions}>
+              <TouchableOpacity style={styles.deleteCancelButton} onPress={() => setDeleteAddressId(null)}><Text>{t('cancel')}</Text></TouchableOpacity>
+              <TouchableOpacity style={styles.deleteConfirmButton} onPress={async () => {
+                if (!deleteAddressId) return;
+                const targetId = deleteAddressId;
+                setDeleteAddressId(null);
+                try {
+                  await addressStorage.removeAddress(targetId);
+                  const remaining = await addressStorage.getAllAddresses(user);
+                  const currentSelected = await addressStorage.getSelectedAddressId();
+                  if (currentSelected === targetId) {
+                    const next = remaining[0];
+                    await addressStorage.setSelectedAddressId(next?.id || '');
+                  } else if (currentSelected && !remaining.some((address) => address.id === currentSelected)) {
+                    await addressStorage.setSelectedAddressId('');
+                  }
+                  setSavedAddresses(remaining);
+                  const selected = await addressStorage.getSelectedAddressId();
+                  setSelectedAddressId(selected && remaining.some((address) => address.id === selected) ? selected : null);
+                } catch (error) {
+                  console.error('Could not delete saved address:', error);
+                  Alert.alert(t('error'), t('addressNotDeleted'));
+                }
+              }}><Text style={styles.deleteConfirmButtonText}>{t('delete')}</Text></TouchableOpacity>
+            </View>
+          </View>
+        </View>
       </Modal>
     </View>
   );
@@ -609,6 +650,12 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     color: COLORS.text,
     marginLeft: 8,
+  },
+  locationError: {
+    marginHorizontal: 24,
+    marginBottom: 10,
+    color: COLORS.error,
+    fontSize: 13,
   },
   divider: {
     height: 1,
@@ -739,6 +786,13 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     elevation: 8,
   },
+  deleteConfirmContainer: { width: '88%', maxWidth: 360, backgroundColor: 'white', borderRadius: 14, padding: 20 },
+  deleteConfirmTitle: { fontSize: 18, fontWeight: '700', color: COLORS.text, marginBottom: 8 },
+  deleteConfirmMessage: { fontSize: 14, color: COLORS.textLight, marginBottom: 20 },
+  deleteConfirmActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 12 },
+  deleteCancelButton: { paddingHorizontal: 16, paddingVertical: 10 },
+  deleteConfirmButton: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8, backgroundColor: COLORS.error },
+  deleteConfirmButtonText: { color: 'white', fontWeight: '600' },
   menuItem: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -773,6 +827,12 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: COLORS.text,
     marginBottom: 12,
+  },
+  searchResultsAttribution: {
+    fontSize: 11,
+    color: COLORS.textLight,
+    marginTop: -8,
+    marginBottom: 10,
   },
   searchResultsList: {
     maxHeight: 400,

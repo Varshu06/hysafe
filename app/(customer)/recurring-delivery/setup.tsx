@@ -39,7 +39,7 @@ export default function RecurringDeliverySetupScreen() {
   const pendingCreateRequest = useRef<{ fingerprint: string; key: string } | null>(null);
   useEffect(() => { if (instruction) setSpecialInstructions(instruction); }, [instruction]);
   useEffect(() => { if (!productId && products.length) setProductId((products.find((item) => productAvailability(item, 1) === 'available') || products[0]).id); }, [products, productId]);
-  const loadAddresses = useCallback(async () => { const all = await addressStorage.getAllAddresses(user); setAddresses(all); setSelectedAddressId((current) => current || all[0]?.id || null); }, [user]);
+  const loadAddresses = useCallback(async () => { const all = await addressStorage.getAllAddresses(user); setAddresses(all); const storedId = await addressStorage.getSelectedAddressId(); const validId = storedId && all.some((item) => item.id === storedId) ? storedId : null; if (storedId && !validId) await addressStorage.setSelectedAddressId(''); setSelectedAddressId(validId); }, [user]);
   useEffect(() => { loadAddresses(); }, [loadAddresses]); useFocusEffect(useCallback(() => { loadAddresses(); }, [loadAddresses]));
   const product = products.find((item) => item.id === productId); const address = addresses.find((item) => item.id === selectedAddressId); const requiredDays = frequency === '2_per_week' ? 2 : frequency === '3_per_week' ? 3 : 0;
   const toggleDay = (day: number) => setDeliveryDays((current) => current.includes(day) ? current.filter((value) => value !== day) : current.length < requiredDays ? [...current, day] : current);

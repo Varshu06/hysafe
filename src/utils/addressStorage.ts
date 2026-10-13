@@ -22,7 +22,20 @@ export const addressStorage = {
     try {
       const addressesJson = await AsyncStorage.getItem(ADDRESSES_KEY);
       if (addressesJson) {
-        return JSON.parse(addressesJson);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(addressesJson);
+        } catch {
+          await AsyncStorage.multiRemove([ADDRESSES_KEY, SELECTED_ADDRESS_ID_KEY]);
+          return [];
+        }
+        if (!Array.isArray(parsed)) {
+          await AsyncStorage.multiRemove([ADDRESSES_KEY, SELECTED_ADDRESS_ID_KEY]);
+          return [];
+        }
+        return parsed.filter((address): address is SavedAddress =>
+          Boolean(address && typeof address === 'object' && typeof address.id === 'string' && typeof address.fullAddress === 'string' && typeof address.address === 'string' && typeof address.type === 'string')
+        );
       }
       return [];
     } catch (error) {
@@ -112,7 +125,8 @@ export const addressStorage = {
    * Set selected address ID
    */
   async setSelectedAddressId(addressId: string): Promise<void> {
-    await AsyncStorage.setItem(SELECTED_ADDRESS_ID_KEY, addressId);
+    if (addressId) await AsyncStorage.setItem(SELECTED_ADDRESS_ID_KEY, addressId);
+    else await AsyncStorage.removeItem(SELECTED_ADDRESS_ID_KEY);
   },
 
   /**
@@ -122,12 +136,11 @@ export const addressStorage = {
     try {
       const selectedId = await this.getSelectedAddressId();
       const addresses = await this.getAllAddresses(user);
-      if (selectedId) {
-        const selected = addresses.find(a => a.id === selectedId);
-        if (selected) return selected;
-      }
-      // Return first address if no selection or selected not found
-      return addresses.length > 0 ? addresses[0] : null;
+      if (!selectedId) return null;
+      const selected = addresses.find(a => a.id === selectedId);
+      if (selected) return selected;
+      await this.setSelectedAddressId('');
+      return null;
     } catch (error) {
       console.error('Error getting selected address:', error);
       return null;

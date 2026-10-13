@@ -1,8 +1,7 @@
 import { Feather } from '@expo/vector-icons';
-import * as Location from 'expo-location';
 import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useState } from 'react';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../context/AuthContext';
@@ -18,62 +17,19 @@ export const CustomerHeader = () => {
   const { getTotalItems } = useCart();
   const { t } = useTranslation();
   const [selectedAddress, setSelectedAddress] = useState<SavedAddress | null>(null);
-  const [currentLocation, setCurrentLocation] = useState<string | null>(null);
-  const [isFetchingLocation, setIsFetchingLocation] = useState(false);
   
   const cartCount = getTotalItems();
-  // Fetch current location
-  const fetchCurrentLocation = useCallback(async () => {
-    setIsFetchingLocation(true);
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        setIsFetchingLocation(false);
-        return;
-      }
-
-      const location = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      });
-
-      const [address] = await Location.reverseGeocodeAsync({
-        latitude: location.coords.latitude,
-        longitude: location.coords.longitude,
-      });
-
-      const fullAddress = [
-        address?.name,
-        address?.street,
-        address?.city,
-        address?.region,
-      ].filter(Boolean).join(', ');
-
-      setCurrentLocation(fullAddress || 'Current Location');
-    } catch (error) {
-      // Silently fail - will fallback to saved address
-      console.warn('Failed to fetch current location:', error);
-    } finally {
-      setIsFetchingLocation(false);
-    }
-  }, []);
-
   // Load selected address
   const loadSelectedAddress = useCallback(async () => {
     const selected = await addressStorage.getSelectedAddress(user);
     setSelectedAddress(selected);
   }, [user]);
 
-  useEffect(() => {
-    loadSelectedAddress();
-    fetchCurrentLocation();
-  }, [loadSelectedAddress, fetchCurrentLocation]);
-
   // Refresh address when screen comes into focus
   useFocusEffect(
     useCallback(() => {
-      loadSelectedAddress();
-      fetchCurrentLocation();
-    }, [loadSelectedAddress, fetchCurrentLocation])
+      void loadSelectedAddress();
+    }, [loadSelectedAddress])
   );
 
   return (
@@ -82,18 +38,12 @@ export const CustomerHeader = () => {
       <TouchableOpacity style={styles.addressContainer} onPress={() => router.push('/(customer)/address/search')}>
           <View style={styles.labelRow}>
             <Text style={styles.label}>
-              {isFetchingLocation ? 'Fetching...' : currentLocation ? 'Current Location' : (selectedAddress?.type || 'Home')}
+              {selectedAddress?.type || 'Select address'}
             </Text>
-            {isFetchingLocation ? (
-              <ActivityIndicator size="small" color={COLORS.text} style={styles.chevron} />
-            ) : (
-              <Feather name="chevron-down" size={16} color={COLORS.text} style={styles.chevron} />
-            )}
+            <Feather name="chevron-down" size={16} color={COLORS.text} style={styles.chevron} />
           </View>
         <Text style={styles.address} numberOfLines={2}>
-          {isFetchingLocation 
-            ? 'Getting your location...' 
-            : currentLocation || selectedAddress?.address || selectedAddress?.fullAddress || 'Select delivery address'}
+          {selectedAddress?.address || selectedAddress?.fullAddress || 'Select address'}
         </Text>
       </TouchableOpacity>
       
