@@ -36,6 +36,7 @@ const authLimiter = rateLimit({
   limit: isProduction ? 10 : 100,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
+  skip: (req) => req.path.startsWith('/google/'),
   handler: rateLimitHandler('Too many authentication attempts. Please try again later.'),
 });
 

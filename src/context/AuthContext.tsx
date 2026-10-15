@@ -6,12 +6,14 @@ import { User } from '../types/user.types';
 import { storage } from '../utils/storage';
 import { setUnauthorizedCallback } from '../services/api';
 import { socketService } from '../services/socket.service';
+import type { GoogleAuthResponse } from '../services/googleAuth.service';
 
 interface AuthContextType {
   user: User | null;
   isLoading: boolean;
   isAuthenticated: boolean;
   login: (credentials: LoginCredentials) => Promise<void>;
+  acceptGoogleLogin: (response: GoogleAuthResponse) => Promise<void>;
   register: (data: RegisterData) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -82,6 +84,20 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       // Fallback if error is not an Error instance
       throw new Error(error.message || 'Login failed. Please try again.');
     }
+  };
+
+  const handleGoogleLogin = async (response: GoogleAuthResponse) => {
+    if (!response.token || !response.user) {
+      throw new Error('Google sign-in did not return a valid Hysafe session');
+    }
+
+    const normalizedUser = {
+      ...response.user,
+      id: response.user.id || response.user._id || '',
+    };
+    await storage.setToken(response.token);
+    await storage.setUser(normalizedUser);
+    setUser(normalizedUser);
   };
 
   const handleRegister = async (data: RegisterData) => {
@@ -181,6 +197,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         isLoading,
         isAuthenticated: !!user,
         login: handleLogin,
+        acceptGoogleLogin: handleGoogleLogin,
         register: handleRegister,
         logout: handleLogout,
         refreshProfile,

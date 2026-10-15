@@ -14,20 +14,23 @@ import {
   View,
 } from "react-native";
 import { Feather } from "@expo/vector-icons";
+import { FontAwesome } from "@expo/vector-icons";
 import { useAuth } from "../../src/context/AuthContext";
 import { COLORS } from "../../src/utils/constants";
 import { useTranslation } from "react-i18next";
 import { changeLanguage, getSavedLanguage } from "@/i18n";
 import LanguageSelectionModal from "@/components/auth/LanguageSelectionModal";
+import { beginGoogleSignIn } from "../../src/services/googleAuth.service";
 
 export default function LoginScreen() {
   const { t } = useTranslation();
   const router = useRouter();
-  const { login, refreshProfile } = useAuth();
+  const { login, acceptGoogleLogin } = useAuth();
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [showModal, setShowModal] = useState(false);
 
   useEffect(() => {
@@ -114,6 +117,25 @@ export default function LoginScreen() {
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    try {
+      setGoogleLoading(true);
+      const result = await beginGoogleSignIn();
+      if (result.status === "completed") {
+        await acceptGoogleLogin(result.response);
+      } else {
+        router.push({
+          pathname: "/(auth)/google-onboarding",
+          params: { mode: result.status },
+        });
+      }
+    } catch (error: any) {
+      Alert.alert(t("loginFailed"), error.message || "Google sign-in failed. Please try again.");
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
   return (
     <KeyboardAvoidingView
       style={styles.container}
@@ -140,6 +162,23 @@ export default function LoginScreen() {
           <Text style={styles.dividerText}>{t("logInOrSignUp")}</Text>
           <View style={styles.line} />
         </View>
+
+        <TouchableOpacity
+          style={[styles.googleButton, googleLoading && styles.buttonDisabled]}
+          onPress={handleGoogleSignIn}
+          disabled={loading || googleLoading}
+          activeOpacity={0.8}
+        >
+          {googleLoading ? (
+            <ActivityIndicator color={COLORS.text} />
+          ) : (
+            <>
+              <FontAwesome name="google" size={18} color="#4285F4" />
+              <Text style={styles.googleButtonText}>Continue with Google</Text>
+            </>
+          )}
+        </TouchableOpacity>
+        <Text style={styles.phoneSignInHint}>or use your phone number</Text>
 
         <View style={styles.inputContainer}>
           <View style={styles.countryCode}>
@@ -287,6 +326,30 @@ const styles = StyleSheet.create({
     marginHorizontal: 10,
     color: COLORS.textLight,
     fontWeight: "500",
+  },
+  googleButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 12,
+    width: "100%",
+    minHeight: 52,
+    paddingHorizontal: 16,
+    borderWidth: 1,
+    borderColor: "#CBD5E1",
+    borderRadius: 10,
+    backgroundColor: "#FFFFFF",
+    marginBottom: 10,
+  },
+  googleButtonText: {
+    color: COLORS.text,
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  phoneSignInHint: {
+    color: COLORS.textLight,
+    fontSize: 13,
+    marginBottom: 20,
   },
   inputContainer: {
     flexDirection: "row",
