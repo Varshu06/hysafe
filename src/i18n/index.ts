@@ -45,9 +45,6 @@ export const loadSavedLanguage = async () => {
   return i18n.language;
 };
 
-// Immediately attempt to load saved language on module load
-loadSavedLanguage();
-
 export const changeLanguage = async (language: "en" | "ta") => {
   await i18n.changeLanguage(language);
   await AsyncStorage.setItem(LANGUAGE_KEY, language);

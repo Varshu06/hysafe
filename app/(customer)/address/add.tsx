@@ -47,7 +47,7 @@ export default function AddAddressScreen() {
   const [receiverPhone, setReceiverPhone] = useState('');
   const hasInitialized = useRef(false);
   const [isUpdatingLocation, setIsUpdatingLocation] = useState(false);
-  const webViewRef = useRef<WebView>(null);
+  const webViewRef = useRef<WebView<{}>>(null);
   const reverseGeocodeRequest = useRef(0);
   const placeSearchRequest = useRef(0);
   const placeSearchTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -661,7 +661,7 @@ export default function AddAddressScreen() {
           <Text style={styles.webAddressTitle}>Map configuration required</Text>
           <Text style={styles.webAddressHint}>Set EXPO_PUBLIC_GOOGLE_MAPS_API_KEY to enable the interactive map. You can still use current location or select a geocoded result.</Text>
         </View>
-      ) : <WebView
+      ) : <WebView<{}>
         ref={webViewRef}
         style={styles.mapContainer}
         source={{ html: mapHtml }}

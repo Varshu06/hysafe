@@ -144,7 +144,7 @@ export default function ProductsScreen() {
         ListFooterComponent={
           loading && page > 1 ? (
             <ActivityIndicator size="large" style={{ marginVertical: 20 }} />
-          ) : null
+          ) : undefined
         }
         ListEmptyComponent={
           !loading ? (
@@ -156,7 +156,7 @@ export default function ProductsScreen() {
             >
               No Products Found
             </Text>
-          ) : null
+          ) : undefined
         }
       />
 

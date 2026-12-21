@@ -9,6 +9,7 @@ import {
     TouchableOpacity,
     View,
 } from 'react-native';
+import type { TextInputInstance } from 'react-native';
 import { COLORS } from '../../src/utils/constants';
 import { forgotPassword, verifyOtp } from '../../src/services/auth.service';
 
@@ -21,7 +22,7 @@ export default function OtpScreen() {
   const [timer, setTimer] = useState(60);
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
-  const inputs = useRef<Array<TextInput | null>>([]);
+  const inputs = useRef<Array<TextInputInstance | null>>([]);
 
   useEffect(() => {
     const interval = setInterval(() => {

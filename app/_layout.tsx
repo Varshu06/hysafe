@@ -2,13 +2,17 @@ import "../src/i18n";
 import { loadSavedLanguage } from "../src/i18n";
 import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { StatusBar } from "react-native";
+import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { FlashScreen } from "../src/components/FlashScreen";
 import { AuthProvider, useAuth } from "../src/context/AuthContext";
 import { CartProvider } from "../src/context/CartContext";
 import { OrderProvider } from "../src/context/OrderContext";
 import { ProductProvider } from "../src/context/ProductContext";
+
+export const unstable_settings = {
+  initialRouteName: "(auth)",
+};
 
 function RootStack() {
   const { isLoading, user } = useAuth();
@@ -50,7 +54,7 @@ function RootStack() {
   }
 
   return (
-    <Stack screenOptions={{ headerShown: false }} initialRouteName="(auth)">
+    <Stack screenOptions={{ headerShown: false }}>
       <Stack.Screen name="(auth)" />
       <Stack.Screen name="(customer)" />
       <Stack.Screen name="(staff)" />
@@ -64,11 +68,7 @@ export default function RootLayout() {
   }, []);
   return (
     <SafeAreaProvider>
-      <StatusBar
-        barStyle="dark-content"
-        backgroundColor="transparent"
-        translucent
-      />
+      <StatusBar style="dark" />
       <AuthProvider>
         <CartProvider>
           <OrderProvider>

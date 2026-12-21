@@ -31,6 +31,7 @@ import {
 } from "../../src/components/staff/DeliveryConfirmModal";
 import { useTranslation } from "react-i18next";
 import { openDirectionsToLocation } from "../../src/utils/geo";
+import type { ScrollViewInstance } from "react-native";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -50,7 +51,7 @@ export default function OngoingOrdersScreen() {
   const [isLoading, setIsLoading] = useState(false);
   const [filter, setFilter] = useState<FilterType>("all");
   const [confirming, setConfirming] = useState<any | null>(null);
-  const scrollViewRef = useRef<ScrollView>(null);
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
 
   useEffect(() => {
     if (isAuthenticated && user?.role === "staff") {

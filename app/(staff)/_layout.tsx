@@ -36,7 +36,7 @@ export default function StaffLayout() {
           tabBarLabel: t("new"),
           headerShown: false,
           tabBarIcon: ({ color, size }) => (
-            <Feather name="inbox" color={color} size={size ?? 20} />
+            <Feather name="inbox" color={String(color)} size={size ?? 20} />
           ),
         }}
       />
@@ -47,7 +47,7 @@ export default function StaffLayout() {
           tabBarLabel: t("ongoing"),
           headerShown: false,
           tabBarIcon: ({ color, size }) => (
-            <Feather name="truck" color={color} size={size ?? 20} />
+            <Feather name="truck" color={String(color)} size={size ?? 20} />
           ),
         }}
       />
@@ -58,7 +58,7 @@ export default function StaffLayout() {
           tabBarLabel: t("profile"),
           headerShown: false,
           tabBarIcon: ({ color, size }) => (
-            <Feather name="user" color={color} size={size ?? 20} />
+            <Feather name="user" color={String(color)} size={size ?? 20} />
           ),
         }}
       />

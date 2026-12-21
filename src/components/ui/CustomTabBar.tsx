@@ -15,9 +15,18 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 const ProductIcon = require("../../assets/gallonicon.png");
 
 interface CustomTabBarProps {
-  state: any;
-  descriptors: any;
-  navigation: any;
+  state: {
+    index: number;
+    routes: Array<{ key: string; name: string }>;
+  };
+  emitter: {
+    emit: (event: {
+      type: "tabPress";
+      target: string;
+      canPreventDefault: true;
+    }) => { defaultPrevented: boolean };
+  };
+  navigateToTab: (routeKey: string) => void;
 }
 
 // Define which routes should be visible in the tab bar
@@ -34,8 +43,8 @@ const SCREEN_WIDTH = Dimensions.get("window").width;
 
 export const CustomTabBar: React.FC<CustomTabBarProps> = ({
   state,
-  descriptors,
-  navigation,
+  emitter,
+  navigateToTab,
 }) => {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -140,14 +149,14 @@ export const CustomTabBar: React.FC<CustomTabBarProps> = ({
           const isFocused = activeIndex === index;
 
           const onPress = () => {
-            const event = navigation.emit({
+            const event = emitter.emit({
               type: "tabPress",
               target: route.key,
               canPreventDefault: true,
             });
 
             if (!isFocused && !event.defaultPrevented) {
-              navigation.navigate(route.name);
+              navigateToTab(route.key);
             }
           };
 
