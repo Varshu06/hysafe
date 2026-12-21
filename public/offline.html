@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0284C7" />
+    <title>HySafe - You're offline</title>
+    <style>
+      body {
+        align-items: center;
+        background: #f8fafc;
+        color: #0f172a;
+        display: flex;
+        font-family: system-ui, sans-serif;
+        justify-content: center;
+        margin: 0;
+        min-height: 100vh;
+        padding: 24px;
+        text-align: center;
+      }
+
+      main {
+        max-width: 360px;
+      }
+
+      h1 {
+        color: #0284c7;
+        font-size: 1.5rem;
+      }
+
+      p {
+        color: #64748b;
+        line-height: 1.5;
+      }
+
+      button {
+        background: #0284c7;
+        border: 0;
+        border-radius: 8px;
+        color: #fff;
+        cursor: pointer;
+        font: inherit;
+        padding: 12px 20px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>You're offline</h1>
+      <p>Reconnect to the internet to access your HySafe account and delivery information.</p>
+      <button type="button" onclick="window.location.reload()">Try again</button>
+    </main>
+  </body>
+</html>

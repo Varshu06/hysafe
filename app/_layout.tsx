@@ -2,6 +2,7 @@ import "../src/i18n";
 import { loadSavedLanguage } from "../src/i18n";
 import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Platform } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { FlashScreen } from "../src/components/FlashScreen";
@@ -9,6 +10,7 @@ import { AuthProvider, useAuth } from "../src/context/AuthContext";
 import { CartProvider } from "../src/context/CartContext";
 import { OrderProvider } from "../src/context/OrderContext";
 import { ProductProvider } from "../src/context/ProductContext";
+import { registerPwa } from "../src/utils/registerPwa";
 
 export const unstable_settings = {
   initialRouteName: "(auth)",
@@ -65,6 +67,7 @@ function RootStack() {
 export default function RootLayout() {
   useEffect(() => {
     loadSavedLanguage();
+    if (Platform.OS === "web") void registerPwa();
   }, []);
   return (
     <SafeAreaProvider>

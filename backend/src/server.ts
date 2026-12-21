@@ -40,7 +40,7 @@ const startServer = async () => {
     });
   } catch (error) {
     console.error('❌ Failed to start server:', error);
-    // Don't exit - let nodemon handle restart
+    process.exit(1);
   }
 };
 
