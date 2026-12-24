@@ -1,4 +1,5 @@
-const CACHE_NAME = "hysafe-pwa-v1";
+﻿// Increment this cache version on release when the caching strategy stays unchanged.
+const CACHE_NAME = "hysafe-pwa-v2";
 const OFFLINE_URL = "/offline.html";
 
 self.addEventListener("install", (event) => {
