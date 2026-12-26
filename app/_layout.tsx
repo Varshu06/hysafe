@@ -1,4 +1,4 @@
-import "../src/i18n";
+﻿import "../src/i18n";
 import { loadSavedLanguage } from "../src/i18n";
 import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -30,6 +30,7 @@ function RootStack() {
 
   useEffect(() => {
     if (isLoading || !splashAnimationComplete) return;
+    if (pathnameRef.current === "/google-return") return;
 
     if (user) {
       const targetGroup = user.role === "customer" ? "(customer)" : user.role === "staff" ? "(staff)" : null;

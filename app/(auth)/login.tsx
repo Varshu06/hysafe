@@ -121,6 +121,7 @@ export default function LoginScreen() {
     try {
       setGoogleLoading(true);
       const result = await beginGoogleSignIn();
+      if (result.status === "redirecting") return;
       if (result.status === "completed") {
         await acceptGoogleLogin(result.response);
       } else {

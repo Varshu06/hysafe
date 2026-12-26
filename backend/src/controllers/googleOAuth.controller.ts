@@ -1,4 +1,4 @@
-import { Request, Response } from 'express';
+﻿import { Request, Response } from 'express';
 import { CustomerProfile } from '../models/CustomerProfile.model';
 import { GoogleOAuthTransaction } from '../models/GoogleOAuthTransaction.model';
 import { LoginActivity } from '../models/LoginActivity.model';
@@ -19,6 +19,7 @@ import {
 } from '../services/googleOAuth.service';
 
 const GOOGLE_RETURN_PATH = '/api/auth/google/return';
+const WEB_RETURN_PATH = '/google-return';
 
 const getReturnUrl = (): string => {
   const redirectUri = process.env.GOOGLE_REDIRECT_URI;
@@ -31,7 +32,42 @@ const getReturnUrl = (): string => {
   return returnUrl.toString();
 };
 
-const redirectToReturnPage = (res: Response): void => {
+const getWebReturnUrl = (): string => {
+  const configuredUrl = process.env.WEB_APP_URL?.trim();
+  if (!configuredUrl) throw new Error('WEB_APP_URL is not configured');
+
+  const returnUrl = new URL(configuredUrl);
+  if (
+    returnUrl.protocol !== 'https:' ||
+    returnUrl.username ||
+    returnUrl.password ||
+    returnUrl.search ||
+    returnUrl.hash ||
+    (returnUrl.pathname !== '/' && returnUrl.pathname !== '')
+  ) {
+    throw new Error('WEB_APP_URL must be an HTTPS origin without a path, query, or fragment');
+  }
+  returnUrl.pathname = WEB_RETURN_PATH;
+  return returnUrl.toString();
+};
+
+const redirectToReturnPage = (res: Response, clientPlatform?: 'web' | 'native'): void => {
+  if (clientPlatform === 'web') {
+    try {
+      res.redirect(303, getWebReturnUrl());
+    } catch {
+      res
+        .set({
+          'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
+        })
+        .status(503)
+        .type('text')
+        .send('HySafe sign-in is temporarily unavailable. Return to HySafe and try again.');
+    }
+    return;
+  }
+
   try {
     res.redirect(303, getReturnUrl());
   } catch {
@@ -92,8 +128,15 @@ const getAuthResponseForUser = async (user: any) => {
   return { message: 'Google authentication successful', token, user: userWithProfile };
 };
 
-export const startGoogleOAuth = async (_req: Request, res: Response) => {
+export const startGoogleOAuth = async (req: Request, res: Response) => {
+  const clientPlatform = req.body?.clientPlatform === undefined ? 'native' : req.body.clientPlatform;
+  if (clientPlatform !== 'web' && clientPlatform !== 'native') {
+    return res.status(400).json({ message: 'A valid Google sign-in platform is required' });
+  }
+
   try {
+    if (clientPlatform === 'web') getWebReturnUrl();
+
     const state = createRandomSecret();
     const nonce = createRandomSecret();
     const codeVerifier = createRandomSecret();
@@ -105,6 +148,7 @@ export const startGoogleOAuth = async (_req: Request, res: Response) => {
       pollingCredentialHash: hashSecret(pollingCredential),
       encryptedCodeVerifier: encryptTransactionSecret(codeVerifier),
       nonce,
+      clientPlatform,
       status: 'pending',
       expiresAt,
     });
@@ -135,8 +179,9 @@ export const googleOAuthCallback = async (req: Request, res: Response) => {
   try {
     const stateHash = hashSecret(state);
     const existing = await GoogleOAuthTransaction.findOne({ stateHash });
-    if (!existing || existing.expiresAt.getTime() <= Date.now() || existing.status !== 'pending') {
-      return redirectToReturnPage(res);
+    if (!existing) return redirectToReturnPage(res);
+    if (existing.expiresAt.getTime() <= Date.now() || existing.status !== 'pending') {
+      return redirectToReturnPage(res, existing.clientPlatform);
     }
 
     transaction = await GoogleOAuthTransaction.findOneAndUpdate(
@@ -144,11 +189,11 @@ export const googleOAuthCallback = async (req: Request, res: Response) => {
       { $set: { status: 'processing' } },
       { new: true }
     );
-    if (!transaction) return redirectToReturnPage(res);
+    if (!transaction) return redirectToReturnPage(res, existing.clientPlatform);
 
     if (providerError || !code) {
       await markTransactionFailed(transaction._id, 'provider_denied');
-      return redirectToReturnPage(res);
+      return redirectToReturnPage(res, transaction.clientPlatform);
     }
 
     const verifier = decryptTransactionSecret(transaction.encryptedCodeVerifier);
@@ -209,7 +254,7 @@ export const googleOAuthCallback = async (req: Request, res: Response) => {
     if (transaction?._id) await markTransactionFailed(transaction._id, 'verification_failed').catch(() => undefined);
   }
 
-  redirectToReturnPage(res);
+  redirectToReturnPage(res, transaction?.clientPlatform);
 };
 
 export const pollGoogleOAuth = async (req: Request, res: Response) => {
@@ -279,7 +324,7 @@ export const completeGoogleOnboarding = async (req: Request, res: Response) => {
     { $set: { status: 'completing' } },
     { new: true }
   );
-  if (!transaction) return res.status(409).json({ message: 'This sign-in transaction is no longer available' });
+  if (!transaction) return res.status(409).json({ status: 'expired', message: 'This sign-in transaction is no longer available' });
 
   let createdUser: any;
   try {
@@ -300,7 +345,7 @@ export const completeGoogleOnboarding = async (req: Request, res: Response) => {
             },
           }
         );
-        return res.status(403).json({ message: 'Google sign-in is only available to active customer accounts' });
+        return res.status(403).json({ status: 'failed', message: 'Google sign-in is only available to active customer accounts' });
       }
       await GoogleOAuthTransaction.updateOne(
         { _id: transaction._id, status: 'completing', expiresAt: { $gt: new Date() } },
@@ -319,7 +364,7 @@ export const completeGoogleOnboarding = async (req: Request, res: Response) => {
           },
         }
       );
-      return res.status(403).json({ message: 'Google sign-in is only available to active customer accounts' });
+      return res.status(403).json({ status: 'failed', message: 'Google sign-in is only available to active customer accounts' });
     }
 
     // The verified Google identity is not at fault here, only the phone number typed during onboarding.
@@ -371,7 +416,7 @@ export const completeGoogleOnboarding = async (req: Request, res: Response) => {
     if (!(await completeTransaction(transaction._id, createdUser._id))) {
       await CustomerProfile.deleteOne({ userId: createdUser._id });
       await User.deleteOne({ _id: createdUser._id });
-      return res.status(410).json({ message: 'This sign-in transaction has expired' });
+      return res.status(410).json({ status: 'expired', message: 'This sign-in transaction has expired' });
     }
     return res.status(201).json({ status: 'completed' });
   } catch (error: any) {
@@ -402,7 +447,7 @@ export const linkGoogleAccount = async (req: Request, res: Response) => {
     { $set: { status: 'completing' } },
     { new: true }
   );
-  if (!transaction) return res.status(409).json({ message: 'This sign-in transaction is no longer available' });
+  if (!transaction) return res.status(409).json({ status: 'expired', message: 'This sign-in transaction is no longer available' });
 
   try {
     // A link is only ever offered for one pinned customer account; without it there is nothing safe to link.
@@ -411,7 +456,7 @@ export const linkGoogleAccount = async (req: Request, res: Response) => {
         { _id: transaction._id, status: 'completing' },
         { $set: { status: 'failed', failureCode: 'link_target_missing' } }
       );
-      return res.status(409).json({ message: 'This sign-in transaction is no longer available' });
+      return res.status(409).json({ status: 'failed', message: 'This sign-in transaction is no longer available' });
     }
 
     const accountQuery = identifier.includes('@')
@@ -436,7 +481,7 @@ export const linkGoogleAccount = async (req: Request, res: Response) => {
         { _id: transaction._id, status: 'completing' },
         { $set: { status: 'failed', failureCode: 'account_role_not_supported' } }
       );
-      return res.status(403).json({ message: 'Google sign-in is only available to customer accounts' });
+      return res.status(403).json({ status: 'failed', message: 'Google sign-in is only available to customer accounts' });
     }
 
     const existingLink: any = await User.findOne({ googleId: transaction.googleSub });
@@ -445,7 +490,7 @@ export const linkGoogleAccount = async (req: Request, res: Response) => {
         { _id: transaction._id, status: 'completing' },
         { $set: { status: 'failed', failureCode: 'google_account_already_linked' } }
       );
-      return res.status(409).json({ message: 'That Google account is already linked' });
+      return res.status(409).json({ status: 'failed', message: 'That Google account is already linked' });
     }
     if (user.googleId && user.googleId !== transaction.googleSub) {
       await GoogleOAuthTransaction.updateOne(
@@ -460,7 +505,7 @@ export const linkGoogleAccount = async (req: Request, res: Response) => {
     if (transaction.googlePicture) user.picture = transaction.googlePicture;
     await user.save();
     if (!(await completeTransaction(transaction._id, user._id))) {
-      return res.status(410).json({ message: 'This sign-in transaction has expired' });
+      return res.status(410).json({ status: 'expired', message: 'This sign-in transaction has expired' });
     }
     return res.json({ status: 'completed' });
   } catch {

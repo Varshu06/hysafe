@@ -1,4 +1,4 @@
-import { Feather } from '@expo/vector-icons';
+﻿import { Feather } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import {
@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { useAuth } from '../../src/context/AuthContext';
 import {
+  cancelGoogleSignIn,
   completeGoogleOnboarding,
   linkExistingGoogleAccount,
   GoogleOnboardingData,
@@ -93,7 +94,14 @@ export default function GoogleOnboardingScreen() {
   return (
     <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <TouchableOpacity style={styles.backButton} onPress={() => router.replace('/(auth)/login')} accessibilityLabel="Back to login">
+        <TouchableOpacity
+          style={styles.backButton}
+          onPress={() => {
+            cancelGoogleSignIn();
+            router.replace('/(auth)/login');
+          }}
+          accessibilityLabel="Back to login"
+        >
           <Feather name="arrow-left" size={20} color={COLORS.text} />
         </TouchableOpacity>
         <Text style={styles.title}>{isLinking ? 'Link your Hysafe account' : 'Finish setting up Hysafe'}</Text>

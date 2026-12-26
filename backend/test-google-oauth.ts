@@ -1,4 +1,4 @@
-import assert from 'assert';
+﻿import assert from 'assert';
 import crypto from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
 import { CustomerProfile } from './src/models/CustomerProfile.model';
@@ -14,6 +14,7 @@ import {
   googleOAuthCallback,
   linkGoogleAccount,
   pollGoogleOAuth,
+  startGoogleOAuth,
 } from './src/controllers/googleOAuth.controller';
 import { hashPassword } from './src/utils/bcrypt.util';
 import {
@@ -33,6 +34,7 @@ process.env.GOOGLE_CLIENT_SECRET = 'google-client-secret-test';
 process.env.GOOGLE_REDIRECT_URI = 'https://example.test/api/auth/google/callback';
 process.env.GOOGLE_OAUTH_TRANSACTION_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString('base64');
 process.env.JWT_SECRET = 'google-oauth-tests-only-jwt-secret-32-bytes';
+process.env.WEB_APP_URL = 'https://web.example.test';
 
 const originals: Array<{ target: any; key: string; value: any }> = [];
 const replace = (target: any, key: string, value: any) => {
@@ -67,6 +69,7 @@ const createTransaction = (overrides: Record<string, any> = {}) => ({
   pollingCredentialHash: hashSecret('polling-credential-test-value-32-bytes'),
   encryptedCodeVerifier: encryptTransactionSecret(createRandomSecret()),
   nonce: 'nonce-test',
+  clientPlatform: 'native',
   status: 'onboarding',
   expiresAt: new Date(Date.now() + 60_000),
   googleSub: 'google-sub-test',
@@ -153,7 +156,7 @@ const testGoogleIdTokenVerification = async () => {
 };
 
 const testCallbackReplayCannotMutateAdvancedTransaction = async () => {
-  const transaction = createTransaction({ status: 'onboarding' });
+  const transaction = createTransaction({ status: 'onboarding', clientPlatform: 'web' });
   let updateCount = 0;
   replace(GoogleOAuthTransaction, 'findOne', async () => transaction);
   replace(GoogleOAuthTransaction, 'updateOne', async () => { updateCount += 1; return { modifiedCount: 1 }; });
@@ -162,8 +165,48 @@ const testCallbackReplayCannotMutateAdvancedTransaction = async () => {
     query: { state: 'state-test', code: 'replayed-code' },
   });
   assert.equal(response.redirectStatus, 303, 'callback returns to the fixed browser landing page');
-  assert.equal(response.redirectUrl, 'https://example.test/api/auth/google/return');
+  assert.equal(response.redirectUrl, 'https://web.example.test/google-return');
   assert.equal(updateCount, 0, 'a replay cannot change an advanced transaction');
+
+  replace(GoogleOAuthTransaction, 'findOne', async () => createTransaction({ status: 'onboarding', clientPlatform: 'native' }));
+  const nativeResponse = await invoke(googleOAuthCallback, {
+    query: { state: 'state-test', code: 'replayed-code' },
+  });
+  assert.equal(nativeResponse.redirectUrl, 'https://example.test/api/auth/google/return', 'native return behavior is unchanged');
+};
+
+const testGoogleStartRequiresAndPersistsPlatform = async () => {
+  let createdTransaction: any;
+  replace(GoogleOAuthTransaction, 'create', async (transaction: any) => {
+    createdTransaction = transaction;
+    return { _id: 'oauth-start-test' };
+  });
+
+  const defaultPlatform = await invoke(startGoogleOAuth, { body: {} });
+  assert.equal(defaultPlatform.statusCode, 201);
+  assert.equal(createdTransaction.clientPlatform, 'native', 'an omitted platform defaults to native');
+
+  createdTransaction = undefined;
+  const webPlatform = await invoke(startGoogleOAuth, {
+    body: { clientPlatform: 'web', redirectUrl: 'https://evil.example' },
+  });
+  assert.equal(webPlatform.statusCode, 201);
+  assert.equal(createdTransaction.clientPlatform, 'web', 'web platform is accepted and persisted');
+  assert.equal(
+    new URL(webPlatform.body.authorizationUrl).searchParams.get('redirect_uri'),
+    process.env.GOOGLE_REDIRECT_URI,
+    'Google continues to return to the backend callback'
+  );
+
+  createdTransaction = undefined;
+  const nativePlatform = await invoke(startGoogleOAuth, { body: { clientPlatform: 'native' } });
+  assert.equal(nativePlatform.statusCode, 201);
+  assert.equal(createdTransaction.clientPlatform, 'native', 'explicit native platform is accepted and persisted');
+
+  createdTransaction = undefined;
+  const invalid = await invoke(startGoogleOAuth, { body: { clientPlatform: 'other', redirectUrl: 'https://evil.example' } });
+  assert.equal(invalid.statusCode, 400, 'unsupported client platforms are rejected');
+  assert.equal(createdTransaction, undefined, 'invalid platform cannot create a transaction');
 };
 
 const testCallbackRejectsPrivilegedGoogleAccounts = async (role: 'staff' | 'admin') => {
@@ -856,6 +899,7 @@ const main = async () => {
   try {
     testCryptoAndAuthorizationRequest();
     await testGoogleIdTokenVerification();
+    await testGoogleStartRequiresAndPersistsPlatform();
     await testCallbackReplayCannotMutateAdvancedTransaction();
     await testCallbackRejectsPrivilegedGoogleAccounts('staff');
     await testCallbackRejectsPrivilegedGoogleAccounts('admin');

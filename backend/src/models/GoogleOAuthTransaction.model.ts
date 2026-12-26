@@ -1,4 +1,4 @@
-import mongoose, { Document, Schema } from 'mongoose';
+﻿import mongoose, { Document, Schema } from 'mongoose';
 
 export type GoogleOAuthTransactionStatus =
   | 'pending'
@@ -10,11 +10,14 @@ export type GoogleOAuthTransactionStatus =
   | 'consumed'
   | 'failed';
 
+export type GoogleOAuthClientPlatform = 'web' | 'native';
+
 export interface IGoogleOAuthTransaction extends Document {
   stateHash: string;
   pollingCredentialHash: string;
   encryptedCodeVerifier: string;
   nonce: string;
+  clientPlatform: GoogleOAuthClientPlatform;
   status: GoogleOAuthTransactionStatus;
   expiresAt: Date;
   googleSub?: string;
@@ -35,6 +38,7 @@ const GoogleOAuthTransactionSchema = new Schema<IGoogleOAuthTransaction>(
     pollingCredentialHash: { type: String, required: true, unique: true },
     encryptedCodeVerifier: { type: String, required: true },
     nonce: { type: String, required: true },
+    clientPlatform: { type: String, enum: ['web', 'native'], required: true },
     status: {
       type: String,
       enum: ['pending', 'processing', 'onboarding', 'linking', 'completing', 'completed', 'consumed', 'failed'],

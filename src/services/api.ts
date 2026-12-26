@@ -64,7 +64,7 @@ api.interceptors.response.use(
       },
     });
 
-    if (error.response?.status === 401) {
+    if (error.response?.status === 401 && !/\/auth\/google\/poll(?:\?|$)/i.test(error.config?.url || '')) {
       // Token expired or invalid - clear storage
       await storage.clearAll();
       if (onUnauthorizedCallback) {
