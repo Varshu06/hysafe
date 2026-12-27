@@ -38,6 +38,7 @@ export default function GoogleOnboardingScreen() {
   const [address, setAddress] = useState('');
   const [customerType, setCustomerType] = useState<CustomerType>('home');
   const [loading, setLoading] = useState(false);
+  const [phoneConflict, setPhoneConflict] = useState(false);
 
   const submit = async () => {
     if (isLinking) {
@@ -85,6 +86,13 @@ export default function GoogleOnboardingScreen() {
       }
       await acceptGoogleLogin(onboardingResult.response);
     } catch (error: any) {
+      if (
+        error.response?.status === 409 &&
+        error.response?.data?.message === 'That phone number is unavailable. Use a different number.'
+      ) {
+        setPhoneConflict(true);
+        return;
+      }
       Alert.alert('Google sign-in failed', error.message || 'Please try again.');
     } finally {
       setLoading(false);
@@ -148,13 +156,33 @@ export default function GoogleOnboardingScreen() {
               <TextInput
                 style={styles.phoneField}
                 value={phone}
-                onChangeText={setPhone}
+                onChangeText={(value) => {
+                  setPhone(value);
+                  setPhoneConflict(false);
+                }}
                 placeholder="10-digit phone number"
                 placeholderTextColor={COLORS.textLight}
                 keyboardType="phone-pad"
                 maxLength={14}
               />
             </View>
+            {phoneConflict ? (
+              <View style={styles.phoneConflict}>
+                <Text style={styles.phoneConflictTitle}>This mobile number is already registered with HySafe.</Text>
+                <Text style={styles.phoneConflictText}>
+                  Please log in to your existing account using your phone number and password instead.
+                </Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    cancelGoogleSignIn();
+                    router.replace('/(auth)/login');
+                  }}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.phoneConflictLink}>Log in to existing account</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
             <TextInput
               style={styles.input}
               value={address}
@@ -236,6 +264,18 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     paddingHorizontal: 14,
   },
+  phoneConflict: {
+    marginTop: -6,
+    marginBottom: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    borderRadius: 10,
+    backgroundColor: '#FEF2F2',
+  },
+  phoneConflictTitle: { color: '#991B1B', fontSize: 14, fontWeight: '700', marginBottom: 4 },
+  phoneConflictText: { color: '#7F1D1D', fontSize: 13, lineHeight: 19, marginBottom: 8 },
+  phoneConflictLink: { color: '#1D4ED8', fontSize: 14, fontWeight: '700', textDecorationLine: 'underline' },
   countryCode: { color: COLORS.text, fontWeight: '600', paddingRight: 12 },
   phoneField: { flex: 1, color: COLORS.text, fontSize: 16 },
   label: { color: COLORS.text, fontWeight: '600', marginBottom: 8 },
