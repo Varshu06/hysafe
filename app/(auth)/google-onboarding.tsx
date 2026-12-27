@@ -112,7 +112,7 @@ export default function GoogleOnboardingScreen() {
         >
           <Feather name="arrow-left" size={20} color={COLORS.text} />
         </TouchableOpacity>
-        <Text style={styles.title}>{isLinking ? 'Link your Hysafe account' : 'Finish setting up Hysafe'}</Text>
+        <Text style={styles.title}>{isLinking ? 'Link your Hysafe account' : 'Create Your HySafe Account'}</Text>
         <Text style={styles.subtitle}>
           {isLinking
             ? 'Confirm your existing account with its password. Your account role and phone login will stay unchanged.'
@@ -229,7 +229,7 @@ export default function GoogleOnboardingScreen() {
         )}
 
         <TouchableOpacity style={[styles.submitButton, loading && styles.disabled]} onPress={submit} disabled={loading}>
-          {loading ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.submitText}>{isLinking ? 'Link account' : 'Create Hysafe account'}</Text>}
+          {loading ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.submitText}>{isLinking ? 'Link account' : 'Create HySafe Account'}</Text>}
         </TouchableOpacity>
       </ScrollView>
     </KeyboardAvoidingView>

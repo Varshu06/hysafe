@@ -322,10 +322,12 @@ const testOnboardingCreatesOnlyRealCustomerData = async () => {
   assert.equal(transaction.status, 'completed');
 };
 
-const testPhoneConflictOffersExplicitLink = async () => {
+const testPhoneConflictReturns409WithoutLinking = async () => {
   const transaction: any = createTransaction({ status: 'onboarding' });
   const existingPhoneUser = { _id: 'existing-phone-user', isActive: true, role: 'customer', googleId: undefined };
+  const existingPhoneUserBefore = { ...existingPhoneUser };
   let createCount = 0;
+  let profileCreateCount = 0;
   replace(GoogleOAuthTransaction, 'findOneAndUpdate', async () => {
     transaction.status = 'completing';
     return transaction;
@@ -337,6 +339,7 @@ const testPhoneConflictOffersExplicitLink = async () => {
   });
   replace(User, 'findOne', async (query: any) => query.phone ? existingPhoneUser : null);
   replace(User, 'create', async () => { createCount += 1; return {}; });
+  replace(CustomerProfile, 'create', async () => { profileCreateCount += 1; return {}; });
 
   const response = await invoke(completeGoogleOnboarding, {
     body: {
@@ -348,11 +351,14 @@ const testPhoneConflictOffersExplicitLink = async () => {
       customerType: 'home',
     },
   });
-  assert.equal(response.statusCode, 200);
-  assert.equal(response.body.status, 'linking');
-  assert.equal(createCount, 0, 'an existing phone account is never duplicated');
-  assert.equal(transaction.status, 'linking');
-  assert.equal(transaction.linkTargetUserId, existingPhoneUser._id, 'link is pinned to the phone account presented');
+  assert.equal(response.statusCode, 409);
+  assert.equal(response.body.message, UNAVAILABLE_PHONE_MESSAGE);
+  assert.equal(createCount, 0, 'no customer is created for a conflicting phone');
+  assert.equal(profileCreateCount, 0, 'no profile is created for a conflicting phone');
+  assert.equal(transaction.status, 'onboarding', 'the Google user can retry with another phone');
+  assert.equal(transaction.linkTargetUserId, undefined, 'phone ownership never selects a link target');
+  assert.equal(transaction.userId, undefined);
+  assert.deepEqual(existingPhoneUser, existingPhoneUserBefore, 'the existing user is not modified');
 };
 
 const UNAVAILABLE_PHONE_MESSAGE = 'That phone number is unavailable. Use a different number.';
@@ -488,50 +494,6 @@ const testPrivilegedPhoneAccountCannotBeLinked = async (role: 'staff' | 'admin')
   assert.equal(transaction.status, 'failed');
   assert.equal(user.googleId, undefined, 'privileged account remains unchanged');
   assert.equal(saveCount, 0, 'privileged account is never saved or linked');
-};
-
-const testExplicitLinkSupportsPhoneOnlyAccountWithPassword = async () => {
-  const transaction = createTransaction({ status: 'linking', linkTargetUserId: 'existing-customer-test' });
-  const passwordHash = await hashPassword('existing-password');
-  const user: any = {
-    _id: 'existing-customer-test',
-    phone: '9876543210',
-    password: passwordHash,
-    role: 'customer',
-    isActive: true,
-    async save() {},
-  };
-  replace(GoogleOAuthTransaction, 'findOneAndUpdate', async () => {
-    transaction.status = 'completing';
-    return transaction;
-  });
-  replace(GoogleOAuthTransaction, 'updateOne', async (_query: any, update: any) => {
-    transaction.status = update.$set.status;
-    return { modifiedCount: 1 };
-  });
-  replace(User, 'findOne', async (query: any) => query.googleId ? null : user);
-
-  const wrongPassword = await invoke(linkGoogleAccount, {
-    body: {
-      pollingCredential: 'polling-credential-test-value-32-bytes',
-      identifier: user.phone,
-      password: 'wrong-password',
-    },
-  });
-  assert.equal(wrongPassword.statusCode, 401);
-  assert.equal(user.googleId, undefined);
-
-  transaction.status = 'linking';
-  const linked = await invoke(linkGoogleAccount, {
-    body: {
-      pollingCredential: 'polling-credential-test-value-32-bytes',
-      identifier: user.phone,
-      password: 'existing-password',
-    },
-  });
-  assert.equal(linked.statusCode, 200);
-  assert.equal(user.googleId, 'google-sub-test', 'link requires explicit password reauthentication');
-  assert.equal(user.role, 'customer', 'linking preserves the existing role');
 };
 
 const testEmailCollisionCanOnlyLinkItsOwner = async () => {
@@ -686,6 +648,8 @@ const testEmailCollisionRequiresOwnerPassword = async () => {
 const testCallbackSignsInLinkedCustomer = async () => {
   const state = 'linked-customer';
   const transaction: any = createTransaction({ status: 'pending', stateHash: hashSecret(state) });
+  let userCreateCount = 0;
+  let profileCreateCount = 0;
   const customer: any = {
     _id: 'linked-customer-test',
     googleId: 'linked-google-sub',
@@ -713,7 +677,9 @@ const testCallbackSignsInLinkedCustomer = async () => {
   });
   replace(User, 'findOne', async (query: any) => (query.googleId === 'linked-google-sub' ? customer : null));
   replace(User, 'findById', async () => customer);
+  replace(User, 'create', async () => { userCreateCount += 1; throw new Error('existing Google user must not be recreated'); });
   replace(CustomerProfile, 'findOne', async () => ({ toObject: () => ({ address: 'Existing address' }) }));
+  replace(CustomerProfile, 'create', async () => { profileCreateCount += 1; throw new Error('existing customer profile must not be recreated'); });
   replace(LoginActivity, 'create', async () => ({}));
 
   await invoke(googleOAuthCallback, { query: { state, code: 'one-time-code' } });
@@ -724,6 +690,8 @@ const testCallbackSignsInLinkedCustomer = async () => {
   assert.equal(polled.statusCode, 200, 'a linked customer signs in with Google');
   assert.equal(typeof polled.body.token, 'string');
   assert.equal(polled.body.user.role, 'customer');
+  assert.equal(userCreateCount, 0, 'returning Google sign-in does not create a duplicate customer');
+  assert.equal(profileCreateCount, 0, 'returning Google sign-in does not create a duplicate profile');
 };
 
 const testPollRefusesAccountThatBecamePrivileged = async (role: 'staff' | 'admin') => {
@@ -906,7 +874,7 @@ const main = async () => {
     await testEmailCollisionWithPrivilegedAccountIsRejected('staff');
     await testEmailCollisionWithPrivilegedAccountIsRejected('admin');
     await testOnboardingCreatesOnlyRealCustomerData();
-    await testPhoneConflictOffersExplicitLink();
+    await testPhoneConflictReturns409WithoutLinking();
     await testPhoneAlreadyLinkedToOtherGoogleIsRetryable();
     await testInactivePhoneAccountIsRetryable();
     await testPrivilegedPhoneAccountCannotEnterOnboardingLinking('staff');
@@ -916,7 +884,6 @@ const main = async () => {
     await testPrivilegedIdentifierWithoutPasswordRevealsNothing('staff');
     await testPrivilegedIdentifierWithoutPasswordRevealsNothing('admin');
     await testLinkWithoutPinnedTargetIsRejected();
-    await testExplicitLinkSupportsPhoneOnlyAccountWithPassword();
     await testEmailCollisionCanOnlyLinkItsOwner();
     await testEmailCollisionRequiresOwnerPassword();
     await testCallbackSignsInLinkedCustomer();

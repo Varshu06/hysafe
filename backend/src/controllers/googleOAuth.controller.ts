@@ -367,18 +367,7 @@ export const completeGoogleOnboarding = async (req: Request, res: Response) => {
       return res.status(403).json({ status: 'failed', message: 'Google sign-in is only available to active customer accounts' });
     }
 
-    // The verified Google identity is not at fault here, only the phone number typed during onboarding.
-    // Return to onboarding so another number can be tried; nothing is created or linked, and one
-    // response for every unavailable phone avoids revealing whether it belongs to a staff or admin account.
-    if (phoneOwner && (!phoneOwner.isActive || phoneOwner.role !== 'customer' || phoneOwner.googleId)) {
-      await GoogleOAuthTransaction.updateOne(
-        { _id: transaction._id, status: 'completing', expiresAt: { $gt: new Date() } },
-        { $set: { status: 'onboarding' } }
-      );
-      return res.status(409).json({ message: 'That phone number is unavailable. Use a different number.' });
-    }
-
-    const linkTarget = emailOwner || phoneOwner || null;
+    const linkTarget = emailOwner || null;
     if (linkTarget?.isActive) {
       await GoogleOAuthTransaction.updateOne(
         { _id: transaction._id, status: 'completing', expiresAt: { $gt: new Date() } },
@@ -387,7 +376,15 @@ export const completeGoogleOnboarding = async (req: Request, res: Response) => {
       return res.json({ status: 'linking' });
     }
 
-    if (googleOwner || emailOwner || phoneOwner) {
+    if (phoneOwner) {
+      await GoogleOAuthTransaction.updateOne(
+        { _id: transaction._id, status: 'completing', expiresAt: { $gt: new Date() } },
+        { $set: { status: 'onboarding' } }
+      );
+      return res.status(409).json({ message: 'That phone number is unavailable. Use a different number.' });
+    }
+
+    if (googleOwner || emailOwner) {
       await GoogleOAuthTransaction.updateOne(
         { _id: transaction._id, status: 'completing', expiresAt: { $gt: new Date() } },
         { $set: { status: 'onboarding' } }
