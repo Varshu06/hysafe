@@ -43,7 +43,11 @@ function RootStack() {
       } catch (error) {
         console.error("Navigation error:", error);
       }
-    } else if (pathnameRef.current !== "/login" && !pathnameRef.current.endsWith("/login")) {
+    } else if (
+      pathnameRef.current !== "/google-onboarding" &&
+      pathnameRef.current !== "/login" &&
+      !pathnameRef.current.endsWith("/login")
+    ) {
       try {
         router.replace("/(auth)/login");
       } catch (error) {
